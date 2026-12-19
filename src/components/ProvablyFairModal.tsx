@@ -77,7 +77,7 @@ export const ProvablyFairModal: React.FC<ProvablyFairModalProps> = ({
       <div className="bg-[#131B29] border border-slate-700/80 rounded-xl max-w-xl w-full overflow-hidden shadow-2xl">
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800">
           <div className="flex items-center gap-2.5">
-            <ShieldCheck className="w-5 h-5 text-emerald-400" />
+            <ShieldCheck className="w-5 h-5 text-[#E51937]" />
             <h2 id="provably-fair-title" className="font-display text-lg font-bold text-white">
               Provably Fair Verifier &amp; Rules
             </h2>
@@ -115,7 +115,7 @@ export const ProvablyFairModal: React.FC<ProvablyFairModalProps> = ({
                 value={serverSeed}
                 onChange={(e) => setServerSeed(e.target.value)}
                 placeholder="Paste 64-character hex server seed from a completed round"
-                className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono-tabular text-white focus:outline-none focus:border-emerald-500"
+                className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono-tabular text-white focus:outline-none focus:border-[#E51937]"
               />
             </div>
 
@@ -126,7 +126,7 @@ export const ProvablyFairModal: React.FC<ProvablyFairModalProps> = ({
                   type="text"
                   value={clientSeed}
                   onChange={(e) => setClientSeed(e.target.value)}
-                  className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono-tabular text-white focus:outline-none focus:border-emerald-500"
+                  className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono-tabular text-white focus:outline-none focus:border-[#E51937]"
                 />
               </div>
               <div>
@@ -135,7 +135,7 @@ export const ProvablyFairModal: React.FC<ProvablyFairModalProps> = ({
                   type="number"
                   value={nonce}
                   onChange={(e) => setNonce(e.target.value)}
-                  className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono-tabular text-white focus:outline-none focus:border-emerald-500"
+                  className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono-tabular text-white focus:outline-none focus:border-[#E51937]"
                 />
               </div>
             </div>
@@ -144,7 +144,7 @@ export const ProvablyFairModal: React.FC<ProvablyFairModalProps> = ({
 
             <button
               type="submit"
-              className="w-full py-2.5 px-4 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm rounded-lg transition-colors"
+              className="w-full py-2.5 px-4 bg-[#E51937] hover:bg-[#F52443] text-white font-semibold text-sm rounded-lg transition-colors"
             >
               Verify Round Cryptographically
             </button>
@@ -153,11 +153,11 @@ export const ProvablyFairModal: React.FC<ProvablyFairModalProps> = ({
           {verifiedResult && (
             <div
               data-testid="verified-fair-output"
-              className="bg-[#0E1420] border border-emerald-500/40 rounded-lg p-3.5 space-y-2 text-xs"
+              className="bg-[#0E1420] border border-[#E51937]/45 rounded-lg p-3.5 space-y-2 text-xs"
             >
               <div className="flex items-center justify-between">
                 <span className="text-slate-400">Verified Crash Multiplier</span>
-                <span className="font-mono-tabular text-base font-bold text-emerald-400">
+                <span className="font-mono-tabular text-base font-bold text-[#FF4D67]">
                   {verifiedResult.crashMultiplier.toFixed(2)}x
                 </span>
               </div>

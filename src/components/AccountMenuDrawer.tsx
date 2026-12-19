@@ -153,7 +153,7 @@ export function AccountMenuDrawer({
               aria-label="Toggle sound effects"
               className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${
                 sfxEnabled
-                  ? 'bg-[#172430] text-emerald-400 hover:bg-[#1E2E3D]'
+                  ? 'bg-[#261216] text-[#E51937] hover:bg-[#33171D]'
                   : 'bg-[#141E28] text-zinc-500 hover:bg-[#1B2733]'
               }`}
             >
@@ -167,7 +167,7 @@ export function AccountMenuDrawer({
               }}
               title="Provably Fair & How to Play"
               aria-label="Open Provably Fair"
-              className="w-8 h-8 rounded-lg bg-[#172430] text-emerald-400 hover:bg-[#1E2E3D] flex items-center justify-center transition-colors"
+              className="w-8 h-8 rounded-lg bg-[#261216] text-[#E51937] hover:bg-[#33171D] flex items-center justify-center transition-colors"
             >
               <ShieldCheck className="w-4 h-4" />
             </button>
@@ -202,7 +202,7 @@ export function AccountMenuDrawer({
                 {item.badge !== undefined && (
                   <span
                     data-testid="menu-messages-badge"
-                    className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-[#1EE082] text-[#051A10] text-[11px] font-extrabold leading-none"
+                    className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-[#E51937] text-white text-[11px] font-extrabold leading-none"
                   >
                     {item.badge}
                   </span>
@@ -212,7 +212,7 @@ export function AccountMenuDrawer({
           })}
         </nav>
 
-        {/* Bottom pinned bright green Deposit button */}
+        {/* Bottom pinned Aviator red Deposit button */}
         <div className="pt-3">
           <button
             type="button"
@@ -221,7 +221,7 @@ export function AccountMenuDrawer({
               onClose();
               onDeposit();
             }}
-            className="w-full py-3 rounded-md bg-[#1EE082] hover:bg-[#17CC74] active:scale-[0.99] text-[#051810] text-[15px] font-bold tracking-wide transition-all shadow-lg shadow-[#1EE082]/15"
+            className="w-full py-3 rounded-md bg-gradient-to-r from-[#E51937] to-[#C2132D] hover:brightness-110 active:scale-[0.99] text-white text-[15px] font-bold tracking-wide transition-all shadow-lg shadow-[#E51937]/25"
           >
             Deposit
           </button>

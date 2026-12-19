@@ -11,24 +11,42 @@ import {
   computeCrashMultiplierFromHex,
   elapsedMsForMultiplier,
   multiplierAtElapsedMs,
-} from './src/shared/aviatorMath';
+} from './src/shared/aviatorMath.ts';
 import {
   calculateWithdrawalQuote,
   generateReferenceCode,
   isValidPinFormat,
+  validateAccountHolderName,
+  validateBankWithdrawalDetails,
   validateDepositAmount,
+  validateUpiId,
+  validateUtrReference,
   validateWithdrawalDestination,
-} from './src/shared/cashierRules';
+} from './src/shared/cashierRules.ts';
+import {
+  maskAccountNumber,
+  maskPhoneNumber,
+  parseIncomingSmsTransaction,
+  validateDepositAgainstSms,
+  type DepositValidationAuditLog,
+  type StoredSmsCredit,
+  type TransactionValidationResult,
+} from './src/shared/smsTransactionLogic.ts';
+import {
+  generateReferralCode,
+  normalizeReferralCode,
+} from './src/shared/referralLogic.ts';
 import type {
   LiveBetEntry,
   PayoutRail,
   PublicRoundState,
+  QrDepositRequestRecord,
   RoundHistoryItem,
   SavedPaymentMethod,
   ServerWsMessage,
   WalletSummary,
   WithdrawalRecord,
-} from './src/shared/types';
+} from './src/shared/types.ts';
 
 dotenv.config();
 
@@ -63,6 +81,11 @@ interface SessionAccount {
   pinHash: string;
   paymentMethods: SavedPaymentMethod[];
   withdrawals: WithdrawalRecord[];
+  depositRequests: QrDepositRequestRecord[];
+  seenIdempotencyKeys: Set<string>;
+  referralCode: string;
+  referredBy: string | null;
+  recentReferrals: Array<{ id: string; maskedHandle: string; joinedAt: number }>;
 }
 
 interface ClientConnection {
@@ -84,7 +107,122 @@ function hashPinServer(pin: string): string {
 }
 
 const accounts = new Map<string, SessionAccount>();
+const referralCodeToAccountKey = new Map<string, string>();
+const smsCreditsByUtr = new Map<string, StoredSmsCredit>();
+const depositAuditLogs: DepositValidationAuditLog[] = [];
 const connections = new Set<ClientConnection>();
+
+function maskReferralHandle(name: string): string {
+  const clean = String(name || 'Pilot').trim().replace(/\s+/g, ' ');
+  if (clean.length <= 2) return `${clean[0] ?? 'P'}***`;
+  return `${clean.slice(0, 2)}***${clean.slice(-1)}`;
+}
+
+function getSmsConfig() {
+  return {
+    receivingAccountNumber: (process.env.RECEIVING_ACCOUNT_NUMBER || '028301000031860').trim(),
+    forwarderPhone: (process.env.SMS_FORWARDER_PHONE || '8328994428').trim(),
+    webhookSecret: (process.env.SMS_WEBHOOK_SECRET || '').trim(),
+  };
+}
+
+function verifyWebhookSecret(req: express.Request, expectedSecret: string): boolean {
+  if (!expectedSecret) return false;
+  const authHeader = req.header('authorization') || '';
+  const customHeader = req.header('x-sms-webhook-secret') || '';
+  const provided = authHeader.toLowerCase().startsWith('bearer ')
+    ? authHeader.slice(7).trim()
+    : customHeader.trim();
+  if (!provided) return false;
+  const expectedDigest = crypto.createHash('sha256').update(expectedSecret).digest();
+  const providedDigest = crypto.createHash('sha256').update(provided).digest();
+  return crypto.timingSafeEqual(expectedDigest, providedDigest);
+}
+
+function recordDepositAuditLog(
+  acc: SessionAccount,
+  deposit: QrDepositRequestRecord,
+  validation: TransactionValidationResult,
+  source: DepositValidationAuditLog['source']
+): DepositValidationAuditLog {
+  const entry: DepositValidationAuditLog = {
+    id: `aud_${crypto.randomBytes(6).toString('hex')}`,
+    depositId: deposit.id,
+    accountKey: acc.key,
+    referenceCode: deposit.referenceCode,
+    submittedUtr: validation.submittedUtr,
+    submittedAmount: validation.submittedAmount,
+    smsUtr: validation.smsUtr,
+    smsAmount: validation.smsAmount,
+    outcome: validation.status,
+    mismatchCode: validation.mismatchCode,
+    reason:
+      validation.reason ??
+      `Exact UTR (${validation.submittedUtr}) and amount (₹${validation.submittedAmount.toFixed(2)}) match verified via incoming bank SMS.`,
+    checkedAt: Date.now(),
+    source,
+  };
+  depositAuditLogs.unshift(entry);
+  if (depositAuditLogs.length > 500) {
+    depositAuditLogs.length = 500;
+  }
+  return entry;
+}
+
+function creditAccountForVerifiedDeposit(
+  acc: SessionAccount,
+  deposit: QrDepositRequestRecord,
+  smsCredit: StoredSmsCredit,
+  source: DepositValidationAuditLog['source']
+): DepositValidationAuditLog {
+  const now = Date.now();
+  const validation = validateDepositAgainstSms(deposit, smsCredit);
+  acc.wallet.balance = Math.round((acc.wallet.balance + deposit.amount) * 100) / 100;
+  acc.wallet.totalDeposited = Math.round((acc.wallet.totalDeposited + deposit.amount) * 100) / 100;
+  deposit.status = 'approved';
+  deposit.verifiedViaSms = true;
+  deposit.verifiedAt = now;
+  deposit.updatedAt = now;
+  deposit.mismatchCode = null;
+  deposit.rejectionReason = null;
+  deposit.smsAmount = smsCredit.amount;
+  smsCredit.status = 'matched';
+  smsCredit.matchedAccountKey = acc.key;
+  smsCredit.matchedDepositId = deposit.id;
+  smsCredit.matchedAt = now;
+
+  const auditEntry = recordDepositAuditLog(acc, deposit, validation, source);
+
+  sendToAccount(acc.key, { type: 'wallet:update', wallet: acc.wallet });
+  sendToAccount(acc.key, {
+    type: 'deposit:verified',
+    depositRequest: deposit,
+    wallet: acc.wallet,
+  });
+  return auditEntry;
+}
+
+function rejectDepositForMismatch(
+  acc: SessionAccount,
+  deposit: QrDepositRequestRecord,
+  validation: TransactionValidationResult,
+  source: DepositValidationAuditLog['source']
+): DepositValidationAuditLog {
+  const now = Date.now();
+  deposit.status = 'rejected';
+  deposit.verifiedViaSms = false;
+  deposit.updatedAt = now;
+  deposit.mismatchCode = validation.mismatchCode;
+  deposit.rejectionReason = validation.reason;
+  deposit.smsAmount = validation.smsAmount;
+
+  const auditEntry = recordDepositAuditLog(acc, deposit, validation, source);
+  sendToAccount(acc.key, {
+    type: 'deposit:rejected',
+    depositRequest: deposit,
+  });
+  return auditEntry;
+}
 const roundBets = new Map<string, LiveBetEntry>();
 let previousRoundBets: LiveBetEntry[] = [];
 const roundHistory: RoundHistoryItem[] = [];
@@ -172,8 +310,21 @@ function getOrCreateAccount(key: string, displayName = 'Pilot Guest'): SessionAc
         },
       ],
       withdrawals: [],
+      depositRequests: [],
+      seenIdempotencyKeys: new Set<string>(),
+      referralCode: generateReferralCode(key),
+      referredBy: null,
+      recentReferrals: [],
     };
     accounts.set(key, acc);
+    referralCodeToAccountKey.set(acc.referralCode, key);
+  } else {
+    if (displayName && displayName !== 'Pilot Guest' && acc.displayName === 'Pilot Guest') {
+      acc.displayName = displayName;
+    }
+    if (!referralCodeToAccountKey.has(acc.referralCode)) {
+      referralCodeToAccountKey.set(acc.referralCode, key);
+    }
   }
   return acc;
 }
@@ -537,6 +688,11 @@ async function createAppServer() {
     res.json({ ok: true, roundId: currentRound.roundId, phase: currentRound.phase });
   });
 
+  app.get('/api/ping', (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json({ ok: true, serverTime: Date.now() });
+  });
+
   app.get('/api/rounds', (_req, res) => {
     res.json({
       current: toPublicRound(currentRound),
@@ -550,6 +706,64 @@ async function createAppServer() {
       wallet: acc.wallet,
       paymentMethods: acc.paymentMethods,
       withdrawals: acc.withdrawals,
+      depositRequests: acc.depositRequests,
+    });
+  });
+
+  app.get('/api/referrals/me', (req, res) => {
+    const acc = getSessionFromReq(req);
+    res.json({
+      ok: true,
+      referralCode: acc.referralCode,
+      referredBy: acc.referredBy,
+      referredCount: acc.recentReferrals.length,
+      recentReferrals: acc.recentReferrals,
+    });
+  });
+
+  app.post('/api/referrals/apply', (req, res) => {
+    const acc = getSessionFromReq(req);
+    const rawCode = typeof req.body?.code === 'string' ? req.body.code : '';
+    const cleanCode = normalizeReferralCode(rawCode);
+    if (!cleanCode) {
+      res.status(400).json({ error: 'Invalid referral code format.' });
+      return;
+    }
+    if (cleanCode === acc.referralCode) {
+      res.status(400).json({ error: 'You cannot use your own referral code.' });
+      return;
+    }
+    if (acc.referredBy) {
+      res.status(409).json({
+        error: 'A referral code has already been applied to this account.',
+        referredBy: acc.referredBy,
+      });
+      return;
+    }
+
+    acc.referredBy = cleanCode;
+    const ownerKey = referralCodeToAccountKey.get(cleanCode);
+    if (ownerKey && ownerKey !== acc.key) {
+      const owner = accounts.get(ownerKey);
+      if (owner) {
+        const display =
+          typeof req.body?.displayName === 'string' && req.body.displayName.trim()
+            ? req.body.displayName.trim()
+            : acc.displayName;
+        owner.recentReferrals = [
+          {
+            id: `ref_${crypto.randomBytes(6).toString('hex')}`,
+            maskedHandle: maskReferralHandle(display),
+            joinedAt: Date.now(),
+          },
+          ...owner.recentReferrals,
+        ].slice(0, 20);
+      }
+    }
+
+    res.json({
+      ok: true,
+      referredBy: acc.referredBy,
     });
   });
 
@@ -579,6 +793,272 @@ async function createAppServer() {
     acc.wallet.totalDeposited = Math.round((acc.wallet.totalDeposited + check.amount) * 100) / 100;
     sendToAccount(acc.key, { type: 'wallet:update', wallet: acc.wallet });
     res.json({ ok: true, wallet: acc.wallet, credited: check.amount });
+  });
+
+  app.get('/api/sms/status', (_req, res) => {
+    const cfg = getSmsConfig();
+    let matchedCount = 0;
+    let awaitingMatchCount = 0;
+    for (const entry of smsCreditsByUtr.values()) {
+      if (entry.status === 'matched') matchedCount += 1;
+      else awaitingMatchCount += 1;
+    }
+    res.json({
+      ok: true,
+      webhookConfigured: Boolean(cfg.webhookSecret),
+      accountMasked: maskAccountNumber(cfg.receivingAccountNumber),
+      phoneMasked: maskPhoneNumber(cfg.forwarderPhone),
+      matchedCount,
+      awaitingMatchCount,
+    });
+  });
+
+  app.post('/api/sms/webhook', (req, res) => {
+    const cfg = getSmsConfig();
+    if (!cfg.webhookSecret) {
+      res.status(503).json({
+        error: 'SMS_WEBHOOK_SECRET is not configured on the server.',
+      });
+      return;
+    }
+    if (!verifyWebhookSecret(req, cfg.webhookSecret)) {
+      res.status(401).json({ error: 'Unauthorized SMS webhook request.' });
+      return;
+    }
+
+    const message = typeof req.body?.message === 'string' ? req.body.message : '';
+    const senderPhone = typeof req.body?.senderPhone === 'string' ? req.body.senderPhone : '';
+    const targetAccountNumber =
+      typeof req.body?.targetAccountNumber === 'string' ? req.body.targetAccountNumber : undefined;
+    const rawTs = Number(req.body?.receivedAt);
+    const receivedAt = Number.isFinite(rawTs) && rawTs > 0 ? Math.floor(rawTs) : Date.now();
+
+    const parsed = parseIncomingSmsTransaction(
+      { message, senderPhone, targetAccountNumber },
+      {
+        receivingAccountNumber: cfg.receivingAccountNumber,
+        forwarderPhone: cfg.forwarderPhone,
+      }
+    );
+
+    if (!parsed.isValidCredit || parsed.amount === null || parsed.utr === null) {
+      res.status(422).json({
+        ok: false,
+        accepted: false,
+        reason: parsed.rejectionReason || 'Message did not match a valid credit alert.',
+      });
+      return;
+    }
+
+    // Idempotency guard: prevent duplicate webhook deliveries from double-crediting
+    const existingSms = smsCreditsByUtr.get(parsed.utr);
+    if (existingSms) {
+      res.status(200).json({
+        ok: true,
+        duplicate: true,
+        utr: existingSms.utr,
+        status: existingSms.status,
+      });
+      return;
+    }
+
+    const smsCredit: StoredSmsCredit = {
+      id: `sms_${crypto.randomBytes(6).toString('hex')}`,
+      utr: parsed.utr,
+      amount: parsed.amount,
+      senderMasked: maskPhoneNumber(senderPhone),
+      accountMasked: maskAccountNumber(parsed.accountHint || cfg.receivingAccountNumber),
+      receivedAt,
+      status: 'unmatched',
+      matchedAccountKey: null,
+      matchedDepositId: null,
+      matchedAt: null,
+    };
+    smsCreditsByUtr.set(parsed.utr, smsCredit);
+    if (smsCreditsByUtr.size > 500) {
+      const oldestKey = smsCreditsByUtr.keys().next().value;
+      if (oldestKey) smsCreditsByUtr.delete(oldestKey);
+    }
+
+    // Search pending QR deposit requests sharing this exact UTR:
+    // approve on exact UTR + amount match, or reject & log specific mismatch reason.
+    for (const acc of accounts.values()) {
+      const pendingByUtr = acc.depositRequests.find(
+        (dep) => dep.status === 'pending' && dep.utr === smsCredit.utr
+      );
+      if (pendingByUtr) {
+        const validation = validateDepositAgainstSms(pendingByUtr, smsCredit);
+        if (validation.matched) {
+          creditAccountForVerifiedDeposit(acc, pendingByUtr, smsCredit, 'sms_webhook');
+          res.status(200).json({
+            ok: true,
+            matched: true,
+            status: 'approved',
+            utr: smsCredit.utr,
+            amount: smsCredit.amount,
+            referenceCode: pendingByUtr.referenceCode,
+          });
+        } else {
+          const auditEntry = rejectDepositForMismatch(acc, pendingByUtr, validation, 'sms_webhook');
+          res.status(200).json({
+            ok: true,
+            matched: false,
+            status: 'rejected',
+            mismatchCode: validation.mismatchCode,
+            reason: validation.reason,
+            auditLogId: auditEntry.id,
+            referenceCode: pendingByUtr.referenceCode,
+          });
+        }
+        return;
+      }
+    }
+
+    res.status(202).json({
+      ok: true,
+      matched: false,
+      status: 'awaiting_user_utr',
+      utr: smsCredit.utr,
+      amount: smsCredit.amount,
+    });
+  });
+
+  app.get('/api/cashier/deposit-audit-logs', (req, res) => {
+    const acc = getSessionFromReq(req);
+    const logs = depositAuditLogs.filter((entry) => entry.accountKey === acc.key).slice(0, 50);
+    res.json({ ok: true, logs });
+  });
+
+  app.post('/api/cashier/deposit/:id/validate', (req, res) => {
+    const acc = getSessionFromReq(req);
+    const id = req.params.id;
+    const deposit = acc.depositRequests.find((r) => r.id === id);
+    if (!deposit) {
+      res.status(404).json({ error: 'Deposit request not found.' });
+      return;
+    }
+    if (deposit.status !== 'pending') {
+      res.status(409).json({
+        error: `Deposit request is already ${deposit.status.toUpperCase()}.`,
+        depositRequest: deposit,
+      });
+      return;
+    }
+    const smsCredit = smsCreditsByUtr.get(deposit.utr) ?? null;
+    const validation = validateDepositAgainstSms(deposit, smsCredit);
+
+    if (validation.matched && smsCredit) {
+      const auditEntry = creditAccountForVerifiedDeposit(acc, deposit, smsCredit, 'manual_check');
+      res.json({
+        ok: true,
+        autoCredited: true,
+        status: 'approved',
+        depositRequest: deposit,
+        depositRequests: acc.depositRequests,
+        wallet: acc.wallet,
+        auditLog: auditEntry,
+      });
+      return;
+    }
+
+    const auditEntry = rejectDepositForMismatch(acc, deposit, validation, 'manual_check');
+    res.json({
+      ok: true,
+      autoCredited: false,
+      rejected: true,
+      status: 'rejected',
+      mismatchCode: validation.mismatchCode,
+      rejectionReason: validation.reason,
+      depositRequest: deposit,
+      depositRequests: acc.depositRequests,
+      auditLog: auditEntry,
+    });
+  });
+
+  app.post('/api/cashier/deposit/qr-request', (req, res) => {
+    const acc = getSessionFromReq(req);
+    const rawAmount = Number(req.body?.amount);
+    const rawUtr = typeof req.body?.utr === 'string' ? req.body.utr : '';
+    const amountCheck = validateDepositAmount(rawAmount);
+    if (!amountCheck.valid) {
+      res.status(400).json({ error: amountCheck.error });
+      return;
+    }
+    const utrCheck = validateUtrReference(rawUtr);
+    if (!utrCheck.valid) {
+      res.status(400).json({ error: utrCheck.error });
+      return;
+    }
+
+    // Cross-account duplicate UTR check prevents double-claiming a single transaction
+    for (const otherAcc of accounts.values()) {
+      const existingDep = otherAcc.depositRequests.find((r) => r.utr === utrCheck.clean);
+      if (existingDep) {
+        res.status(409).json({
+          error: `UTR ${utrCheck.clean} has already been submitted and is ${existingDep.status.toUpperCase()}.`,
+        });
+        return;
+      }
+    }
+
+    const now = Date.now();
+    const record: QrDepositRequestRecord = {
+      id: `qr_${crypto.randomBytes(6).toString('hex')}`,
+      referenceCode: `QR-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+      utr: utrCheck.clean,
+      upiId: 'ranjan.kalapa@ptyes',
+      amount: amountCheck.amount,
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+      verifiedViaSms: false,
+      mismatchCode: null,
+      rejectionReason: null,
+      smsAmount: null,
+    };
+    acc.depositRequests.unshift(record);
+    if (acc.depositRequests.length > 50) {
+      acc.depositRequests.length = 50;
+    }
+
+    // Compare submitted UTR & amount against any already-parsed bank SMS credit
+    const smsCredit = smsCreditsByUtr.get(utrCheck.clean);
+    if (smsCredit) {
+      const validation = validateDepositAgainstSms(record, smsCredit);
+      if (validation.matched) {
+        const auditEntry = creditAccountForVerifiedDeposit(acc, record, smsCredit, 'utr_submit');
+        res.status(200).json({
+          ok: true,
+          autoCredited: true,
+          rejected: false,
+          depositRequest: record,
+          depositRequests: acc.depositRequests,
+          wallet: acc.wallet,
+          auditLog: auditEntry,
+        });
+      } else {
+        const auditEntry = rejectDepositForMismatch(acc, record, validation, 'utr_submit');
+        res.status(200).json({
+          ok: true,
+          autoCredited: false,
+          rejected: true,
+          mismatchCode: validation.mismatchCode,
+          rejectionReason: validation.reason,
+          depositRequest: record,
+          depositRequests: acc.depositRequests,
+          auditLog: auditEntry,
+        });
+      }
+      return;
+    }
+
+    res.status(201).json({
+      ok: true,
+      autoCredited: false,
+      rejected: false,
+      depositRequest: record,
+      depositRequests: acc.depositRequests,
+    });
   });
 
   app.post('/api/cashier/payment-methods', (req, res) => {
@@ -625,28 +1105,11 @@ async function createAppServer() {
     const acc = getSessionFromReq(req);
     const methodId = typeof req.body?.methodId === 'string' ? req.body.methodId.trim() : '';
     const rawAmount = Number(req.body?.amount);
-    const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
 
     const method = acc.paymentMethods.find((m) => m.id === methodId);
     if (!method) {
       res.status(404).json({ error: 'Selected payout destination was not found.' });
       return;
-    }
-
-    if (!isValidPinFormat(pin)) {
-      res.status(400).json({ error: 'Enter your 4–6 digit security withdrawal PIN.' });
-      return;
-    }
-
-    const incomingPinHash = hashPinServer(pin);
-    if (acc.pinHash && incomingPinHash !== acc.pinHash) {
-      res.status(403).json({ error: 'Security PIN verification failed. Check your PIN and try again.' });
-      return;
-    }
-    // If user didn't set a custom PIN beforehand, lock in this validated PIN on first secure withdrawal
-    if (!acc.pinHash) {
-      acc.pinHash = incomingPinHash;
-      acc.wallet.hasPin = true;
     }
 
     const quote = calculateWithdrawalQuote(method.rail, rawAmount, acc.wallet.balance);
@@ -660,6 +1123,7 @@ async function createAppServer() {
     acc.wallet.lockedBalance = Math.round((acc.wallet.lockedBalance + quote.amount) * 100) / 100;
 
     const now = Date.now();
+    // Keep withdrawals genuinely pending_review until verified & approved (no fake auto-complete)
     const withdrawal: WithdrawalRecord = {
       id: `wd_${crypto.randomBytes(6).toString('hex')}`,
       userId: acc.key,
@@ -670,33 +1134,180 @@ async function createAppServer() {
       fee: quote.fee,
       netAmount: quote.netAmount,
       referenceCode: generateReferenceCode(),
-      status: 'processing',
+      status: 'pending_review',
       securityVerified: true,
       createdAt: now,
       updatedAt: now,
+      methodKind:
+        method.rail === 'paypal'
+          ? 'upi'
+          : method.rail === 'bank_ach'
+            ? 'bank'
+            : method.rail === 'card_direct'
+              ? 'card'
+              : 'crypto',
     };
     acc.withdrawals.unshift(withdrawal);
     sendToAccount(acc.key, { type: 'wallet:update', wallet: acc.wallet });
 
-    // Settle escrow processing after verification delay (simulating payout clearing)
-    setTimeout(() => {
-      const target = acc.withdrawals.find((w) => w.id === withdrawal.id);
-      if (target && target.status === 'processing') {
-        target.status = 'completed';
-        target.updatedAt = Date.now();
-        acc.wallet.lockedBalance = Math.max(
-          0,
-          Math.round((acc.wallet.lockedBalance - target.amount) * 100) / 100
-        );
-        acc.wallet.totalWithdrawn =
-          Math.round((acc.wallet.totalWithdrawn + target.netAmount) * 100) / 100;
-        sendToAccount(acc.key, { type: 'wallet:update', wallet: acc.wallet });
+    res.status(201).json({
+      ok: true,
+      withdrawal,
+      wallet: acc.wallet,
+      withdrawals: acc.withdrawals,
+    });
+  });
+
+  app.post('/api/cashier/withdraw/direct', (req, res) => {
+    const acc = getSessionFromReq(req);
+    const kind = req.body?.kind === 'bank' ? 'bank' : req.body?.kind === 'upi' ? 'upi' : '';
+    if (!kind) {
+      res.status(400).json({ error: 'Select either UPI or Bank withdrawal.' });
+      return;
+    }
+
+    const idempotencyKey =
+      typeof req.body?.idempotencyKey === 'string'
+        ? req.body.idempotencyKey.trim().slice(0, 80)
+        : '';
+    if (idempotencyKey && acc.seenIdempotencyKeys.has(idempotencyKey)) {
+      res.status(409).json({
+        error: 'Duplicate withdrawal request detected. Please check Withdrawal History.',
+      });
+      return;
+    }
+
+    const rawAmount = Number(req.body?.amount);
+
+    const rail: PayoutRail = kind === 'upi' ? 'paypal' : 'bank_ach';
+    const quote = calculateWithdrawalQuote(rail, rawAmount, acc.wallet.balance);
+    if (!quote.valid) {
+      res.status(400).json({ error: quote.error });
+      return;
+    }
+
+    let label = '';
+    let masked = '';
+    let networkOrRouting = '';
+    let holderName = '';
+    let bankName: string | undefined;
+    let ifscCode: string | undefined;
+    let upiApp: string | undefined;
+
+    if (kind === 'upi') {
+      const holderCheck = validateAccountHolderName(String(req.body?.holderName ?? ''));
+      if (!holderCheck.valid) {
+        res.status(400).json({ error: holderCheck.error });
+        return;
       }
-    }, 8000);
+      const upiCheck = validateUpiId(String(req.body?.upiId ?? ''));
+      if (!upiCheck.valid) {
+        res.status(400).json({ error: upiCheck.error });
+        return;
+      }
+      const rawApp = typeof req.body?.upiApp === 'string' ? req.body.upiApp.trim() : 'UPI';
+      upiApp = ['PhonePe', 'GPay', 'Paytm', 'BHIM', 'UPI'].includes(rawApp) ? rawApp : 'UPI';
+      holderName = holderCheck.clean;
+      label = `${upiApp} · ${holderName}`.slice(0, 64);
+      masked = upiCheck.masked;
+      networkOrRouting = holderName.slice(0, 64);
+    } else {
+      const bankCheck = validateBankWithdrawalDetails({
+        holderName: String(req.body?.holderName ?? ''),
+        bankName: String(req.body?.bankName ?? ''),
+        accountNumber: String(req.body?.accountNumber ?? ''),
+        confirmAccountNumber: String(req.body?.confirmAccountNumber ?? ''),
+        ifscCode: String(req.body?.ifscCode ?? ''),
+      });
+      if (!bankCheck.valid) {
+        res.status(400).json({ error: bankCheck.error });
+        return;
+      }
+      holderName = bankCheck.cleanHolder;
+      bankName = bankCheck.cleanBank;
+      ifscCode = bankCheck.cleanIfsc;
+      label = `${bankName} · ${holderName}`.slice(0, 64);
+      masked = bankCheck.masked;
+      networkOrRouting = ifscCode;
+    }
+
+    // Prevent duplicate active pending withdrawal for the same destination & amount
+    const existingDuplicate = acc.withdrawals.find(
+      (w) =>
+        (w.status === 'pending_review' || w.status === 'processing') &&
+        w.rail === rail &&
+        w.destinationMasked === masked &&
+        Math.abs(w.amount - quote.amount) < 0.01
+    );
+    if (existingDuplicate) {
+      res.status(409).json({
+        error: `A pending withdrawal of ₹${quote.amount.toFixed(2)} to ${masked} already exists (${existingDuplicate.referenceCode}).`,
+      });
+      return;
+    }
+
+    if (idempotencyKey) {
+      acc.seenIdempotencyKeys.add(idempotencyKey);
+      if (acc.seenIdempotencyKeys.size > 100) {
+        const first = acc.seenIdempotencyKeys.values().next().value;
+        if (first) acc.seenIdempotencyKeys.delete(first);
+      }
+    }
+
+    const now = Date.now();
+    // Save / reuse masked destination so Firestore rules `exists(.../paymentMethods/...)` pass cleanly
+    let method = acc.paymentMethods.find(
+      (m) => m.rail === rail && m.destinationMasked === masked
+    );
+    if (!method) {
+      method = {
+        id: `pm_${crypto.randomBytes(6).toString('hex')}`,
+        userId: acc.key,
+        rail,
+        label,
+        destinationMasked: masked,
+        networkOrRouting,
+        isVerified: true,
+        createdAt: now,
+      };
+      acc.paymentMethods.unshift(method);
+      if (acc.paymentMethods.length > 12) {
+        acc.paymentMethods.length = 12;
+      }
+    }
+
+    // Atomic escrow hold until payout verification is approved
+    acc.wallet.balance = Math.round((acc.wallet.balance - quote.amount) * 100) / 100;
+    acc.wallet.lockedBalance = Math.round((acc.wallet.lockedBalance + quote.amount) * 100) / 100;
+
+    const withdrawal: WithdrawalRecord = {
+      id: `wd_${crypto.randomBytes(6).toString('hex')}`,
+      userId: acc.key,
+      methodId: method.id,
+      rail,
+      destinationMasked: masked,
+      amount: quote.amount,
+      fee: quote.fee,
+      netAmount: quote.netAmount,
+      referenceCode: generateReferenceCode(),
+      status: 'pending_review',
+      securityVerified: true,
+      createdAt: now,
+      updatedAt: now,
+      holderName,
+      bankName,
+      ifscCode,
+      upiApp,
+      methodKind: kind,
+    };
+    acc.withdrawals.unshift(withdrawal);
+    sendToAccount(acc.key, { type: 'wallet:update', wallet: acc.wallet });
 
     res.status(201).json({
       ok: true,
       withdrawal,
+      paymentMethod: method,
+      paymentMethods: acc.paymentMethods,
       wallet: acc.wallet,
       withdrawals: acc.withdrawals,
     });

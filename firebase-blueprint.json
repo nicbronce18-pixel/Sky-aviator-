@@ -259,6 +259,85 @@
         "serverSeedHash",
         "createdAt"
       ]
+    },
+    "DepositRequest": {
+      "title": "DepositRequest",
+      "description": "UPI QR deposit request validated against incoming bank SMS data, storing approval or rejection mismatch reason.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "referenceCode": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^QR-[A-Z0-9]{6,12}$"
+        },
+        "utr": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 12,
+          "pattern": "^[0-9]{12}$"
+        },
+        "upiId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 80
+        },
+        "amount": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "verifiedViaSms": {
+          "type": "boolean"
+        },
+        "mismatchCode": {
+          "type": "string",
+          "maxLength": 32,
+          "enum": [
+            "",
+            "UTR_NOT_FOUND",
+            "UTR_MISMATCH",
+            "AMOUNT_MISMATCH",
+            "SMS_ALREADY_USED",
+            "INVALID_STATUS"
+          ]
+        },
+        "rejectionReason": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "smsAmount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "referenceCode",
+        "utr",
+        "upiId",
+        "amount",
+        "status",
+        "verifiedViaSms",
+        "mismatchCode",
+        "rejectionReason",
+        "smsAmount",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -281,6 +360,10 @@
     "/users/{userId}/bets/{betId}": {
       "schema": { "$ref": "#/entities/BetRecord" },
       "description": "Settled Aviator bets owned by userId."
+    },
+    "/users/{userId}/depositRequests/{depositId}": {
+      "schema": { "$ref": "#/entities/DepositRequest" },
+      "description": "QR deposit requests and SMS verification mismatch audit logs owned by userId."
     }
   }
 }

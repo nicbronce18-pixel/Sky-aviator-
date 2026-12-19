@@ -1,5 +1,11 @@
 import { initializeApp } from 'firebase/app';
-import { GoogleAuthProvider, getAuth, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  GoogleAuthProvider,
+  getAuth,
+  signInWithCredential,
+  signInWithPopup,
+  signOut,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -7,6 +13,7 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export enum OperationType {
   CREATE = 'create',
@@ -74,6 +81,119 @@ void testConnection();
 
 export async function signInWithGoogle() {
   return signInWithPopup(auth, googleProvider);
+}
+
+export async function signInWithGoogleCredential(idToken: string) {
+  const credential = GoogleAuthProvider.credential(idToken);
+  return signInWithCredential(auth, credential);
+}
+
+interface GoogleIdentityServices {
+  accounts?: {
+    id?: {
+      initialize: (config: {
+        client_id: string;
+        callback: (response: { credential?: string }) => void;
+        auto_select?: boolean;
+        cancel_on_tap_outside?: boolean;
+        context?: 'signin' | 'signup' | 'use';
+      }) => void;
+      prompt: () => void;
+      cancel: () => void;
+    };
+  };
+}
+
+let gisLoadPromise: Promise<void> | null = null;
+
+function loadGisScript(): Promise<void> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return Promise.resolve();
+  }
+  const win = window as unknown as { google?: GoogleIdentityServices };
+  if (win.google?.accounts?.id) {
+    return Promise.resolve();
+  }
+  if (gisLoadPromise) return gisLoadPromise;
+
+  gisLoadPromise = new Promise<void>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[data-gis-client="true"]'
+    );
+    if (existing) {
+      existing.addEventListener('load', () => resolve(), { once: true });
+      existing.addEventListener('error', () => reject(new Error('GIS load failed')), {
+        once: true,
+      });
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    script.dataset.gisClient = 'true';
+    script.onload = () => resolve();
+    script.onerror = () => {
+      gisLoadPromise = null;
+      reject(new Error('GIS load failed'));
+    };
+    document.head.appendChild(script);
+  });
+
+  return gisLoadPromise;
+}
+
+export function initGoogleOneTap(options: {
+  onSuccess?: () => void;
+  onError?: (error: unknown) => void;
+}): () => void {
+  const clientId = (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim();
+  if (!clientId || typeof window === 'undefined') {
+    return () => {};
+  }
+
+  let cancelled = false;
+
+  void loadGisScript()
+    .then(() => {
+      if (cancelled) return;
+      const win = window as unknown as { google?: GoogleIdentityServices };
+      const idApi = win.google?.accounts?.id;
+      if (!idApi) return;
+
+      idApi.initialize({
+        client_id: clientId,
+        auto_select: false,
+        cancel_on_tap_outside: true,
+        context: 'signin',
+        callback: (response) => {
+          if (!response.credential) return;
+          void signInWithGoogleCredential(response.credential)
+            .then(() => {
+              options.onSuccess?.();
+            })
+            .catch((err) => {
+              options.onError?.(err);
+            });
+        },
+      });
+      idApi.prompt();
+    })
+    .catch((err) => {
+      if (!cancelled) {
+        options.onError?.(err);
+      }
+    });
+
+  return () => {
+    cancelled = true;
+    const win = window as unknown as { google?: GoogleIdentityServices };
+    try {
+      win.google?.accounts?.id?.cancel();
+    } catch {
+      // Ignore GIS cancel errors on teardown
+    }
+  };
 }
 
 export async function signOutAccount() {

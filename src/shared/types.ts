@@ -75,6 +75,27 @@ export interface WithdrawalRecord {
   securityVerified: boolean;
   createdAt: number;
   updatedAt: number;
+  holderName?: string;
+  bankName?: string;
+  ifscCode?: string;
+  upiApp?: string;
+  methodKind?: 'upi' | 'bank' | 'card' | 'crypto';
+}
+
+export interface QrDepositRequestRecord {
+  id: string;
+  referenceCode: string;
+  utr: string;
+  upiId: string;
+  amount: number;
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: number;
+  updatedAt?: number;
+  verifiedViaSms?: boolean;
+  verifiedAt?: number;
+  mismatchCode?: string | null;
+  rejectionReason?: string | null;
+  smsAmount?: number | null;
 }
 
 export interface SettledBetRecord {
@@ -150,6 +171,15 @@ export type ServerWsMessage =
   | {
       type: 'wallet:update';
       wallet: WalletSummary;
+    }
+  | {
+      type: 'deposit:verified';
+      depositRequest: QrDepositRequestRecord;
+      wallet: WalletSummary;
+    }
+  | {
+      type: 'deposit:rejected';
+      depositRequest: QrDepositRequestRecord;
     }
   | {
       type: 'error';

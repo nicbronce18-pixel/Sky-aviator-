@@ -5,19 +5,37 @@ import {
   CircleUserRound,
   Copy,
   Gift,
+  Link2,
   LogIn,
   LogOut,
   Mail,
+  MessageCircle,
+  Send,
+  Share2,
   ShieldCheck,
+  Smartphone,
   Ticket,
   UserPlus,
+  Users,
   Wallet,
   X,
 } from 'lucide-react';
 import { useState } from 'react';
 import { STACK_AVATARS } from '../lib/avatars';
+import {
+  buildDirectShareUrls,
+  buildReferralLink,
+  buildShareMessage,
+  generateReferralCode,
+} from '../shared/referralLogic';
 import type { SettledBetRecord, WalletSummary } from '../shared/types';
 import type { AccountSection } from './AccountMenuDrawer';
+
+interface ReferralEntry {
+  id: string;
+  maskedHandle: string;
+  joinedAt: number;
+}
 
 interface AccountInfoModalProps {
   section: AccountSection | null;
@@ -25,6 +43,9 @@ interface AccountInfoModalProps {
   accountKey: string;
   wallet: WalletSummary;
   myBets: SettledBetRecord[];
+  referredBy?: string | null;
+  referredCount?: number;
+  recentReferrals?: ReferralEntry[];
   onClose: () => void;
   onSignIn: () => void;
   onSignOut: () => void;
@@ -53,20 +74,31 @@ export function AccountInfoModal({
   accountKey,
   wallet,
   myBets,
+  referredBy = null,
+  referredCount = 0,
+  recentReferrals = [],
   onClose,
   onSignIn,
   onSignOut,
   onOpenDeposit,
   onOpenWithdraw,
 }: AccountInfoModalProps) {
-  const [copied, setCopied] = useState(false);
+  const [copiedField, setCopiedField] = useState<'code' | 'link' | null>(null);
+  const [shareFeedback, setShareFeedback] = useState<string | null>(null);
 
   if (!section || section === 'transactions') return null;
 
   const displayName =
     firebaseUser?.displayName || firebaseUser?.email?.split('@')[0] || 'Pilot Guest';
   const avatarUrl = firebaseUser?.photoURL || STACK_AVATARS[0];
-  const referralCode = `AVIATOR-${accountKey.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase() || 'FLY88'}`;
+  const referralCode = generateReferralCode(accountKey);
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://aerovault.app';
+  const referralLink = buildReferralLink(origin, referralCode);
+  const shareUrls = buildDirectShareUrls(referralLink, referralCode);
+  const shareMessage = buildShareMessage(referralCode, referralLink);
 
   const currentTierIdx = Math.max(
     0,
@@ -93,14 +125,64 @@ export function AccountInfoModal({
   const totalWonAmount = wonBets.reduce((acc, b) => acc + b.payout, 0);
   const bestMultiplier = wonBets.reduce((acc, b) => Math.max(acc, b.cashoutMultiplier), 0);
 
-  const handleCopyCode = async () => {
+  const copyTextToClipboard = async (value: string, field: 'code' | 'link') => {
+    let success = false;
     try {
-      await navigator.clipboard.writeText(referralCode);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(value);
+        success = true;
+      }
     } catch {
-      // Clipboard unavailable in restricted context
+      success = false;
     }
+
+    if (!success && typeof document !== 'undefined') {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = value;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.left = '-9999px';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        success = document.execCommand('copy');
+        document.body.removeChild(textarea);
+      } catch {
+        success = false;
+      }
+    }
+
+    if (success) {
+      setCopiedField(field);
+      setShareFeedback(null);
+      setTimeout(() => {
+        setCopiedField((prev) => (prev === field ? null : prev));
+      }, 1800);
+    } else {
+      setShareFeedback('Copy unavailable on this device. Select text manually.');
+    }
+  };
+
+  const handleNativeShare = async () => {
+    setShareFeedback(null);
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: 'Join AeroVault Aviator',
+          text: shareMessage,
+          url: referralLink,
+        });
+        setShareFeedback('Invite shared successfully.');
+        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+      }
+    }
+    await copyTextToClipboard(referralLink, 'link');
+    setShareFeedback('Invite link copied for quick sharing.');
   };
 
   const titleMap: Record<Exclude<AccountSection, 'transactions'>, { label: string; icon: typeof CircleUserRound }> = {
@@ -128,7 +210,7 @@ export function AccountInfoModal({
       <div className="relative z-10 w-full max-w-md bg-[#0F171F] border border-[#1E2B37] rounded-2xl shadow-2xl overflow-hidden text-zinc-100">
         <div className="flex items-center justify-between px-5 py-4 border-b border-[#1A2631]">
           <div className="flex items-center gap-2.5">
-            <HeaderIcon className="w-5 h-5 text-[#1EE082]" />
+            <HeaderIcon className="w-5 h-5 text-[#E51937]" />
             <h2 className="text-base font-bold text-white">{meta.label}</h2>
           </div>
           <button
@@ -148,14 +230,14 @@ export function AccountInfoModal({
                 <img
                   src={avatarUrl}
                   alt={displayName}
-                  className="w-14 h-14 rounded-full object-cover object-center scale-105 border border-[#1EE082]/40 bg-zinc-800 shrink-0"
+                  className="w-14 h-14 rounded-full object-cover object-center scale-105 border border-[#E51937]/45 bg-zinc-800 shrink-0"
                 />
                 <div className="min-w-0 flex-1">
                   <div className="text-sm font-bold text-white truncate">{displayName}</div>
                   <div className="text-xs text-[#91A4B7] truncate">
                     {firebaseUser?.email || `Guest ID: ${accountKey.slice(0, 14)}`}
                   </div>
-                  <div className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[#1EE082]">
+                  <div className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[#FF4D67]">
                     <ShieldCheck className="w-3.5 h-3.5" />
                     <span className="capitalize">{wallet.kycTier} tier</span>
                   </div>
@@ -172,7 +254,7 @@ export function AccountInfoModal({
                 className={`w-full py-2.5 rounded-lg text-sm font-bold flex items-center justify-center gap-2 transition-colors ${
                   firebaseUser
                     ? 'bg-[#1D2B38] hover:bg-[#253646] text-rose-300 border border-rose-500/25'
-                    : 'bg-[#1EE082] hover:bg-[#17CC74] text-[#051810]'
+                    : 'bg-[#E51937] hover:bg-[#F52443] text-white'
                 }`}
               >
                 {firebaseUser ? <LogOut className="w-4 h-4" /> : <LogIn className="w-4 h-4" />}
@@ -186,7 +268,7 @@ export function AccountInfoModal({
               <div className="grid grid-cols-2 gap-3">
                 <div className="bg-[#15202B] border border-[#21303E] rounded-xl p-3.5">
                   <div className="text-[11px] text-[#8FA1B3] font-medium">Available Balance</div>
-                  <div className="font-mono-tabular text-base font-extrabold text-[#1EE082] mt-1">
+                  <div className="font-mono-tabular text-base font-extrabold text-[#FF4D67] mt-1">
                     {formatInr(wallet.balance)}
                   </div>
                 </div>
@@ -227,7 +309,7 @@ export function AccountInfoModal({
                     onClose();
                     onOpenDeposit();
                   }}
-                  className="py-2.5 rounded-lg bg-[#1EE082] hover:bg-[#17CC74] text-[#051810] text-sm font-bold"
+                  className="py-2.5 rounded-lg bg-[#E51937] hover:bg-[#F52443] text-white text-sm font-bold"
                 >
                   Deposit
                 </button>
@@ -240,13 +322,13 @@ export function AccountInfoModal({
               <div className="bg-[#15202B] border border-[#21303E] rounded-xl p-4 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <span className="text-sm font-bold text-white">Current Tier: {currentTier.name}</span>
-                  <span className="font-mono-tabular text-xs font-bold text-[#1EE082]">
+                  <span className="font-mono-tabular text-xs font-bold text-[#FF4D67]">
                     {Math.round(vipProgress)}%
                   </span>
                 </div>
                 <div className="h-2 rounded-full bg-[#243342] overflow-hidden">
                   <div
-                    className="h-full bg-[#1EE082] rounded-full transition-all"
+                    className="h-full bg-[#E51937] rounded-full transition-all"
                     style={{ width: `${vipProgress}%` }}
                   />
                 </div>
@@ -263,7 +345,7 @@ export function AccountInfoModal({
                     key={tier.name}
                     className={`flex items-center justify-between px-3 py-2 rounded-lg border text-xs ${
                       idx === currentTierIdx
-                        ? 'bg-[#1EE082]/10 border-[#1EE082]/40 text-white'
+                        ? 'bg-[#E51937]/12 border-[#E51937]/45 text-white'
                         : 'bg-[#141E28] border-[#1F2C38] text-[#91A4B7]'
                     }`}
                   >
@@ -293,7 +375,7 @@ export function AccountInfoModal({
                     onClose();
                     onOpenDeposit();
                   }}
-                  className="mt-3 px-4 py-1.5 rounded-md bg-[#1EE082] hover:bg-[#17CC74] text-[#051810] text-xs font-bold"
+                  className="mt-3 px-4 py-1.5 rounded-md bg-[#E51937] hover:bg-[#F52443] text-white text-xs font-bold"
                 >
                   Open Deposit
                 </button>
@@ -317,7 +399,7 @@ export function AccountInfoModal({
               </div>
               <div className="bg-[#15202B] border border-[#21303E] rounded-xl p-3.5">
                 <div className="text-[11px] text-[#8FA1B3]">Winning Cashouts</div>
-                <div className="font-mono-tabular text-lg font-extrabold text-[#1EE082] mt-1">
+                <div className="font-mono-tabular text-lg font-extrabold text-[#FF4D67] mt-1">
                   {wonBets.length}
                 </div>
               </div>
@@ -329,7 +411,7 @@ export function AccountInfoModal({
               </div>
               <div className="bg-[#15202B] border border-[#21303E] rounded-xl p-3.5">
                 <div className="text-[11px] text-[#8FA1B3]">Total Payouts</div>
-                <div className="font-mono-tabular text-base font-extrabold text-[#1EE082] mt-1">
+                <div className="font-mono-tabular text-base font-extrabold text-[#FF4D67] mt-1">
                   {formatInr(totalWonAmount)}
                 </div>
               </div>
@@ -338,10 +420,10 @@ export function AccountInfoModal({
 
           {section === 'messages' && (
             <div className="space-y-2.5">
-              <div className="bg-[#15202B] border border-[#1EE082]/30 rounded-xl p-4">
+              <div className="bg-[#15202B] border border-[#E51937]/35 rounded-xl p-4">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-bold text-white">Welcome aboard Aviator</span>
-                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-[#1EE082] text-[#051810]">
+                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-[#E51937] text-white">
                     New
                   </span>
                 </div>
@@ -353,22 +435,172 @@ export function AccountInfoModal({
           )}
 
           {section === 'referrals' && (
-            <div className="space-y-3">
-              <p className="text-xs text-[#9FB0C2] leading-relaxed">
-                Share your personal flight code with friends to invite them directly to the lobby.
-              </p>
-              <div className="flex items-center gap-2 bg-[#15202B] border border-[#21303E] rounded-xl px-3.5 py-2.5">
-                <span className="font-mono-tabular text-sm font-bold text-white flex-1 select-all">
-                  {referralCode}
-                </span>
+            <div className="space-y-3.5 max-h-[70vh] overflow-y-auto pr-0.5">
+              <div className="flex items-center justify-between gap-2 bg-[#15202B] border border-[#21303E] rounded-xl px-3.5 py-2.5">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-[#E51937]/15 border border-[#E51937]/35 flex items-center justify-center shrink-0">
+                    <Users className="w-4 h-4 text-[#FF4D67]" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[11px] text-[#8FA1B3] font-medium">Invited Friends</div>
+                    <div
+                      data-testid="referral-count-value"
+                      className="font-mono-tabular text-base font-extrabold text-white leading-tight"
+                    >
+                      {referredCount}
+                    </div>
+                  </div>
+                </div>
+                {referredBy ? (
+                  <div className="text-right shrink-0">
+                    <div className="text-[10px] uppercase tracking-wider text-[#8FA1B3]">
+                      Joined via
+                    </div>
+                    <div className="font-mono-tabular text-xs font-bold text-amber-300">
+                      {referredBy}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="text-[11px] font-semibold text-amber-300/90 shrink-0">
+                    Unique Code
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[#8FA1B3] flex items-center gap-1.5">
+                  <Ticket className="w-3.5 h-3.5 text-[#E51937]" />
+                  <span>Your Referral Code</span>
+                </label>
+                <div className="flex items-center gap-2 bg-[#15202B] border border-[#21303E] rounded-xl px-3.5 py-2">
+                  <span
+                    data-testid="referral-code-value"
+                    className="font-mono-tabular text-sm font-extrabold tracking-wide text-white flex-1 select-all"
+                  >
+                    {referralCode}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="copy-referral-code-btn"
+                    onClick={() => void copyTextToClipboard(referralCode, 'code')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#E51937] hover:bg-[#F52443] text-white text-xs font-bold transition-colors shrink-0"
+                  >
+                    {copiedField === 'code' ? (
+                      <Check className="w-3.5 h-3.5" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedField === 'code' ? 'Copied' : 'Copy Code'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[#8FA1B3] flex items-center gap-1.5">
+                  <Link2 className="w-3.5 h-3.5 text-[#E51937]" />
+                  <span>Shareable Invite Link</span>
+                </label>
+                <div className="flex items-center gap-2 bg-[#15202B] border border-[#21303E] rounded-xl px-3.5 py-2">
+                  <span
+                    data-testid="referral-link-value"
+                    className="font-mono-tabular text-[11px] text-zinc-200 flex-1 truncate select-all"
+                    title={referralLink}
+                  >
+                    {referralLink}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="copy-referral-link-btn"
+                    onClick={() => void copyTextToClipboard(referralLink, 'link')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1F2F3E] hover:bg-[#293D50] border border-[#2F4356] text-white text-xs font-bold transition-colors shrink-0"
+                  >
+                    {copiedField === 'link' ? (
+                      <Check className="w-3.5 h-3.5 text-amber-300" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedField === 'link' ? 'Copied' : 'Copy Link'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2">
                 <button
                   type="button"
-                  onClick={handleCopyCode}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1EE082] hover:bg-[#17CC74] text-[#051810] text-xs font-bold"
+                  data-testid="share-referral-native-btn"
+                  onClick={() => void handleNativeShare()}
+                  className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#E51937] to-[#C0102A] hover:from-[#F52443] hover:to-[#D41733] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors shadow-lg shadow-[#E51937]/20"
                 >
-                  {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copied ? 'Copied' : 'Copy'}</span>
+                  <Share2 className="w-4 h-4" />
+                  <span>Direct Share Invite</span>
                 </button>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <a
+                    data-testid="share-whatsapp-link"
+                    href={shareUrls.whatsapp}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex flex-col items-center justify-center gap-1 py-2.5 rounded-xl bg-[#15202B] hover:bg-[#1C2A38] border border-[#21303E] hover:border-[#E51937]/45 text-zinc-100 text-[11px] font-semibold transition-colors"
+                  >
+                    <MessageCircle className="w-4 h-4 text-[#FF4D67]" />
+                    <span>WhatsApp</span>
+                  </a>
+                  <a
+                    data-testid="share-telegram-link"
+                    href={shareUrls.telegram}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex flex-col items-center justify-center gap-1 py-2.5 rounded-xl bg-[#15202B] hover:bg-[#1C2A38] border border-[#21303E] hover:border-[#E51937]/45 text-zinc-100 text-[11px] font-semibold transition-colors"
+                  >
+                    <Send className="w-4 h-4 text-amber-300" />
+                    <span>Telegram</span>
+                  </a>
+                  <a
+                    data-testid="share-sms-link"
+                    href={shareUrls.sms}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex flex-col items-center justify-center gap-1 py-2.5 rounded-xl bg-[#15202B] hover:bg-[#1C2A38] border border-[#21303E] hover:border-[#E51937]/45 text-zinc-100 text-[11px] font-semibold transition-colors"
+                  >
+                    <Smartphone className="w-4 h-4 text-zinc-200" />
+                    <span>SMS</span>
+                  </a>
+                </div>
+
+                {shareFeedback && (
+                  <p className="text-[11px] text-amber-300 text-center font-medium">
+                    {shareFeedback}
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1.5 pt-1 border-t border-[#1A2631]">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#8FA1B3]">
+                  Recent Referrals
+                </div>
+                {recentReferrals.length === 0 ? (
+                  <div className="bg-[#15202B]/70 border border-[#1E2B37] rounded-xl px-3.5 py-3 text-xs text-[#8FA1B3] text-center">
+                    No invited friends yet. Share your link to get started.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5 max-h-32 overflow-y-auto">
+                    {recentReferrals.map((entry) => (
+                      <div
+                        key={entry.id}
+                        className="flex items-center justify-between bg-[#15202B] border border-[#21303E] rounded-lg px-3 py-2 text-xs"
+                      >
+                        <span className="font-semibold text-white">{entry.maskedHandle}</span>
+                        <span className="text-[11px] text-[#8FA1B3] font-mono-tabular">
+                          {new Date(entry.joinedAt).toLocaleDateString('en-IN', {
+                            day: '2-digit',
+                            month: 'short',
+                          })}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}

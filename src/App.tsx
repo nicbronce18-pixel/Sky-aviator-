@@ -4,29 +4,46 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AccountInfoModal } from './components/AccountInfoModal';
 import { AccountMenuDrawer, type AccountSection } from './components/AccountMenuDrawer';
 import { AviatorCanvas } from './components/AviatorCanvas';
+import { AviatorLoadingPage } from './components/AviatorLoadingPage';
 import { BettingPanel } from './components/BettingPanel';
 import { CashierModal, type DepositRecord } from './components/CashierModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LiveBetsFeed } from './components/LiveBetsFeed';
 import { ProvablyFairModal } from './components/ProvablyFairModal';
-import { auth, signInWithGoogle, signOutAccount } from './lib/firebase';
+import {
+  WithdrawalHub,
+  type DirectWithdrawalPayload,
+  type WithdrawalHubPage,
+} from './components/WithdrawalHub';
+import { AnimatedInrBalance } from './components/withdrawal/AnimatedInrBalance';
+import {
+  auth,
+  initGoogleOneTap,
+  signInWithGoogle,
+  signOutAccount,
+} from './lib/firebase';
 import {
   deletePaymentMethodFromFirestore,
   ensureUserWalletDocs,
   fetchUserAccountBundle,
   saveBetRecordToFirestore,
+  saveDepositRequestToFirestore,
   savePaymentMethodToFirestore,
   saveWithdrawalToFirestore,
   syncPinHashToFirestore,
   syncWalletBalanceToFirestore,
+  updateDepositRequestStatusInFirestore,
   updateWithdrawalStatusInFirestore,
 } from './lib/firestoreStore';
+import { gameBooster } from './lib/gameBooster';
 import { soundFx } from './lib/soundFx';
 import { getMultiplierTier } from './shared/aviatorMath';
+import { extractReferralCodeFromSearch } from './shared/referralLogic';
 import type {
   LiveBetEntry,
   PayoutRail,
   PublicRoundState,
+  QrDepositRequestRecord,
   RoundHistoryItem,
   RoundLobbyStats,
   SavedPaymentMethod,
@@ -117,6 +134,18 @@ function AviatorDeckApp() {
     }
     return [];
   });
+  const [depositRequests, setDepositRequests] = useState<QrDepositRequestRecord[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('aerovault_qr_requests_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed as QrDepositRequestRecord[];
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return [];
+  });
 
   const [queuedBets, setQueuedBets] = useState<{
     0: { amount: number; autoCashout: number | null } | null;
@@ -136,10 +165,32 @@ function AviatorDeckApp() {
   } | null>(null);
 
   const [cashierOpen, setCashierOpen] = useState(false);
-  const [cashierTab, setCashierTab] = useState<'withdraw' | 'deposit' | 'history'>('withdraw');
+  const [cashierTab] = useState<'withdraw' | 'deposit' | 'history'>('withdraw');
+  const [withdrawalHubOpen, setWithdrawalHubOpen] = useState(false);
+  const [withdrawalHubPage, setWithdrawalHubPage] = useState<WithdrawalHubPage>('hub');
   const [fairOpen, setFairOpen] = useState(false);
   const [selectedFairRound, setSelectedFairRound] = useState<RoundHistoryItem | null>(null);
   const [accountSection, setAccountSection] = useState<AccountSection | null>(null);
+  const [referralStats, setReferralStats] = useState<{
+    referredBy: string | null;
+    referredCount: number;
+    recentReferrals: Array<{ id: string; maskedHandle: string; joinedAt: number }>;
+  }>({
+    referredBy: null,
+    referredCount: 0,
+    recentReferrals: [],
+  });
+  const [showSplash, setShowSplash] = useState<boolean>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('autostart') !== '1';
+    } catch {
+      return true;
+    }
+  });
+  const handleSplashComplete = useCallback(() => {
+    setShowSplash(false);
+  }, []);
   const [unreadMessages, setUnreadMessages] = useState<number>(() => {
     try {
       return window.localStorage.getItem('aerovault_msg_read_v1') === '1' ? 0 : 1;
@@ -210,10 +261,79 @@ function AviatorDeckApp() {
       if (data.wallet) setWallet(data.wallet);
       if (Array.isArray(data.paymentMethods)) setPaymentMethods(data.paymentMethods);
       if (Array.isArray(data.withdrawals)) setWithdrawals(data.withdrawals);
+      if (Array.isArray(data.depositRequests) && data.depositRequests.length > 0) {
+        setDepositRequests(data.depositRequests);
+      }
     } catch {
       // Ignore transient network errors
     }
   }, []);
+
+  const refreshReferralStats = useCallback(async (accountKey: string) => {
+    try {
+      const res = await fetch('/api/referrals/me', {
+        headers: { 'x-session-id': accountKey },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.ok) {
+        setReferralStats({
+          referredBy: typeof data.referredBy === 'string' ? data.referredBy : null,
+          referredCount: typeof data.referredCount === 'number' ? data.referredCount : 0,
+          recentReferrals: Array.isArray(data.recentReferrals) ? data.recentReferrals : [],
+        });
+      }
+    } catch {
+      // Ignore transient network errors
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      const code = extractReferralCodeFromSearch(window.location.search);
+      if (code) {
+        window.localStorage.setItem('aerovault_ref_code_v1', code);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authReady) return;
+    const applyPendingAndFetch = async () => {
+      try {
+        const pendingCode = window.localStorage.getItem('aerovault_ref_code_v1');
+        if (pendingCode) {
+          const displayName =
+            firebaseUserRef.current?.displayName ||
+            firebaseUserRef.current?.email?.split('@')[0] ||
+            'Pilot Guest';
+          const res = await fetch('/api/referrals/apply', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-session-id': activeAccountKey,
+            },
+            body: JSON.stringify({ code: pendingCode, displayName }),
+          });
+          if (res.ok || res.status === 400 || res.status === 409) {
+            window.localStorage.removeItem('aerovault_ref_code_v1');
+          }
+        }
+      } catch {
+        // Retry on next session refresh
+      }
+      await refreshReferralStats(activeAccountKey);
+    };
+    void applyPendingAndFetch();
+  }, [authReady, activeAccountKey, refreshReferralStats]);
+
+  useEffect(() => {
+    if (accountSection === 'referrals') {
+      void refreshReferralStats(activeAccountKey);
+    }
+  }, [accountSection, activeAccountKey, refreshReferralStats]);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
@@ -231,6 +351,9 @@ function AviatorDeckApp() {
         setWithdrawals(bundle.withdrawals);
         if (bundle.bets.length > 0) {
           setMyBets(bundle.bets);
+        }
+        if (bundle.depositRequests.length > 0) {
+          setDepositRequests(bundle.depositRequests);
         }
 
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -250,6 +373,22 @@ function AviatorDeckApp() {
     });
     return unsub;
   }, [guestSessionId, refreshServerCashier]);
+
+  useEffect(() => {
+    gameBooster.start();
+    return () => {
+      gameBooster.stop();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || firebaseUser) return;
+    return initGoogleOneTap({
+      onError: () => {
+        // Fallback Google sign-in button remains available
+      },
+    });
+  }, [authReady, firebaseUser]);
 
   useEffect(() => {
     const hasProcessing = withdrawals.some((w) => w.status === 'processing');
@@ -395,6 +534,54 @@ function AviatorDeckApp() {
             const user = firebaseUserRef.current;
             if (user) {
               void syncWalletBalanceToFirestore(user.uid, msg.wallet);
+            }
+          } else if (msg.type === 'deposit:verified') {
+            setWallet(msg.wallet);
+            setDepositRequests((prev) => {
+              const exists = prev.some((d) => d.id === msg.depositRequest.id || d.utr === msg.depositRequest.utr);
+              const next = exists
+                ? prev.map((d) =>
+                    d.id === msg.depositRequest.id || d.utr === msg.depositRequest.utr
+                      ? msg.depositRequest
+                      : d
+                  )
+                : [msg.depositRequest, ...prev].slice(0, 50);
+              try {
+                window.localStorage.setItem('aerovault_qr_requests_v1', JSON.stringify(next));
+              } catch {
+                // Ignore storage errors
+              }
+              return next;
+            });
+            const user = firebaseUserRef.current;
+            if (user) {
+              void syncWalletBalanceToFirestore(user.uid, msg.wallet);
+              void updateDepositRequestStatusInFirestore(user.uid, msg.depositRequest).catch(() => {
+                void saveDepositRequestToFirestore(user.uid, msg.depositRequest);
+              });
+            }
+          } else if (msg.type === 'deposit:rejected') {
+            setDepositRequests((prev) => {
+              const exists = prev.some((d) => d.id === msg.depositRequest.id || d.utr === msg.depositRequest.utr);
+              const next = exists
+                ? prev.map((d) =>
+                    d.id === msg.depositRequest.id || d.utr === msg.depositRequest.utr
+                      ? msg.depositRequest
+                      : d
+                  )
+                : [msg.depositRequest, ...prev].slice(0, 50);
+              try {
+                window.localStorage.setItem('aerovault_qr_requests_v1', JSON.stringify(next));
+              } catch {
+                // Ignore storage errors
+              }
+              return next;
+            });
+            const user = firebaseUserRef.current;
+            if (user) {
+              void updateDepositRequestStatusInFirestore(user.uid, msg.depositRequest).catch(() => {
+                void saveDepositRequestToFirestore(user.uid, msg.depositRequest);
+              });
             }
           } else if (msg.type === 'error') {
             setToastError(msg.message);
@@ -555,7 +742,7 @@ function AviatorDeckApp() {
   const handleSubmitWithdrawal = async (payload: {
     methodId: string;
     amount: number;
-    pin: string;
+    pin?: string;
   }): Promise<WithdrawalRecord> => {
     const res = await fetch('/api/cashier/withdraw', {
       method: 'POST',
@@ -576,6 +763,103 @@ function AviatorDeckApp() {
       ]);
     }
     return data.withdrawal;
+  };
+
+  const handleSubmitDirectWithdrawal = async (
+    payload: DirectWithdrawalPayload
+  ): Promise<WithdrawalRecord> => {
+    const res = await fetch('/api/cashier/withdraw/direct', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-session-id': activeAccountKey,
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Withdrawal request failed');
+    setWallet(data.wallet);
+    if (Array.isArray(data.paymentMethods)) setPaymentMethods(data.paymentMethods);
+    if (Array.isArray(data.withdrawals)) setWithdrawals(data.withdrawals);
+    if (firebaseUser) {
+      await savePaymentMethodToFirestore(firebaseUser.uid, data.paymentMethod).catch(() => {
+        // Method may already exist in Firestore
+      });
+      await Promise.all([
+        syncWalletBalanceToFirestore(firebaseUser.uid, data.wallet),
+        saveWithdrawalToFirestore(firebaseUser.uid, data.withdrawal),
+      ]);
+    }
+    return data.withdrawal;
+  };
+
+  const handleSubmitQrDepositRequest = async (payload: {
+    amount: number;
+    utr: string;
+  }): Promise<QrDepositRequestRecord> => {
+    const res = await fetch('/api/cashier/deposit/qr-request', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-session-id': activeAccountKey,
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Could not submit UTR request');
+    const nextList: QrDepositRequestRecord[] = Array.isArray(data.depositRequests)
+      ? data.depositRequests
+      : [data.depositRequest, ...depositRequests];
+    setDepositRequests(nextList);
+    try {
+      window.localStorage.setItem('aerovault_qr_requests_v1', JSON.stringify(nextList));
+    } catch {
+      // Ignore storage errors
+    }
+    if (data.autoCredited && data.wallet) {
+      setWallet(data.wallet);
+      if (firebaseUser) {
+        await syncWalletBalanceToFirestore(firebaseUser.uid, data.wallet);
+      }
+    }
+    if (firebaseUser) {
+      await saveDepositRequestToFirestore(firebaseUser.uid, data.depositRequest).catch(() => {
+        // Non-fatal if doc already mirrored
+      });
+    }
+    return data.depositRequest;
+  };
+
+  const handleValidateDepositRequest = async (depositId: string): Promise<QrDepositRequestRecord> => {
+    const res = await fetch(`/api/cashier/deposit/${encodeURIComponent(depositId)}/validate`, {
+      method: 'POST',
+      headers: {
+        'x-session-id': activeAccountKey,
+      },
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Could not validate deposit request');
+    const nextList: QrDepositRequestRecord[] = Array.isArray(data.depositRequests)
+      ? data.depositRequests
+      : depositRequests.map((d) => (d.id === depositId ? data.depositRequest : d));
+    setDepositRequests(nextList);
+    try {
+      window.localStorage.setItem('aerovault_qr_requests_v1', JSON.stringify(nextList));
+    } catch {
+      // Ignore storage errors
+    }
+    if (data.autoCredited && data.wallet) {
+      setWallet(data.wallet);
+      if (firebaseUser) {
+        await syncWalletBalanceToFirestore(firebaseUser.uid, data.wallet);
+      }
+    }
+    if (firebaseUser) {
+      await updateDepositRequestStatusInFirestore(firebaseUser.uid, data.depositRequest).catch(() => {
+        void saveDepositRequestToFirestore(firebaseUser.uid, data.depositRequest);
+      });
+    }
+    return data.depositRequest;
   };
 
   const handleCancelWithdrawal = async (withdrawalId: string) => {
@@ -635,6 +919,14 @@ function AviatorDeckApp() {
 
   return (
     <div className="min-h-screen bg-[#0E0F12] text-zinc-100 flex flex-col">
+      {showSplash && (
+        <AviatorLoadingPage
+          onComplete={handleSplashComplete}
+          authReady={authReady}
+          isSignedIn={Boolean(firebaseUser)}
+          onGoogleSignIn={() => signInWithGoogle().then(() => undefined)}
+        />
+      )}
       {/* Classic Aviator Top Bar */}
       <header className="bg-[#141519] border-b border-[#23252C] px-3 sm:px-5 h-13 flex items-center justify-between gap-4 relative z-30">
         {/* Left: Italic Red Aviator Wordmark + Amber How to play? */}
@@ -673,8 +965,8 @@ function AviatorDeckApp() {
           <button
             type="button"
             onClick={() => {
-              setCashierTab('withdraw');
-              setCashierOpen(true);
+              setWithdrawalHubPage('hub');
+              setWithdrawalHubOpen(true);
             }}
             className="hover:text-white transition-colors whitespace-nowrap"
           >
@@ -683,8 +975,8 @@ function AviatorDeckApp() {
           <button
             type="button"
             onClick={() => {
-              setCashierTab('deposit');
-              setCashierOpen(true);
+              setWithdrawalHubPage('scanner');
+              setWithdrawalHubOpen(true);
             }}
             className="hover:text-white transition-colors whitespace-nowrap"
           >
@@ -701,26 +993,23 @@ function AviatorDeckApp() {
           )}
         </nav>
 
-        {/* Right: Formatted Balance USD + Hamburger Menu */}
+        {/* Right: Animated Balance INR + Audio + Hamburger Menu */}
         <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
             data-testid="open-cashier-btn"
             onClick={() => {
-              setCashierTab('withdraw');
-              setCashierOpen(true);
+              setWithdrawalHubPage('hub');
+              setWithdrawalHubOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#1B1C20] hover:bg-[#25272E] border border-[#2B2D34] transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#1B1C20] hover:bg-[#251A1D] border border-[#2B2D34] hover:border-[#E51937]/45 transition-colors whitespace-nowrap"
           >
-            <span
-              data-testid="header-balance"
+            <AnimatedInrBalance
+              value={wallet.balance}
+              showSymbol={false}
+              flashOnChange
               className="font-mono-tabular text-xs sm:text-sm font-bold text-[#22C55E]"
-            >
-              {wallet.balance.toLocaleString('en-IN', {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              })}
-            </span>
+            />
             <span className="text-[11px] font-semibold text-zinc-400">INR</span>
           </button>
 
@@ -878,6 +1167,23 @@ function AviatorDeckApp() {
         }}
       />
 
+      <WithdrawalHub
+        open={withdrawalHubOpen}
+        initialPage={withdrawalHubPage}
+        wallet={wallet}
+        withdrawals={withdrawals}
+        depositRequests={depositRequests}
+        isSignedIn={Boolean(firebaseUser)}
+        onClose={() => setWithdrawalHubOpen(false)}
+        onSignIn={async () => {
+          await signInWithGoogle();
+        }}
+        onSubmitDirectWithdrawal={handleSubmitDirectWithdrawal}
+        onCancelWithdrawal={handleCancelWithdrawal}
+        onSubmitQrDepositRequest={handleSubmitQrDepositRequest}
+        onValidateDepositRequest={handleValidateDepositRequest}
+      />
+
       <ProvablyFairModal
         open={fairOpen}
         initialRound={selectedFairRound}
@@ -896,8 +1202,8 @@ function AviatorDeckApp() {
         onClose={() => setMenuOpen(false)}
         onSelectSection={(section) => {
           if (section === 'transactions') {
-            setCashierTab('history');
-            setCashierOpen(true);
+            setWithdrawalHubPage('history');
+            setWithdrawalHubOpen(true);
             return;
           }
           if (section === 'messages' && unreadMessages > 0) {
@@ -911,12 +1217,12 @@ function AviatorDeckApp() {
           setAccountSection(section);
         }}
         onWithdraw={() => {
-          setCashierTab('withdraw');
-          setCashierOpen(true);
+          setWithdrawalHubPage('hub');
+          setWithdrawalHubOpen(true);
         }}
         onDeposit={() => {
-          setCashierTab('deposit');
-          setCashierOpen(true);
+          setWithdrawalHubPage('scanner');
+          setWithdrawalHubOpen(true);
         }}
         onLogout={() => {
           if (firebaseUser) {
@@ -939,16 +1245,19 @@ function AviatorDeckApp() {
         accountKey={activeAccountKey}
         wallet={wallet}
         myBets={myBets}
+        referredBy={referralStats.referredBy}
+        referredCount={referralStats.referredCount}
+        recentReferrals={referralStats.recentReferrals}
         onClose={() => setAccountSection(null)}
         onSignIn={() => void signInWithGoogle()}
         onSignOut={() => void signOutAccount()}
         onOpenDeposit={() => {
-          setCashierTab('deposit');
-          setCashierOpen(true);
+          setWithdrawalHubPage('scanner');
+          setWithdrawalHubOpen(true);
         }}
         onOpenWithdraw={() => {
-          setCashierTab('withdraw');
-          setCashierOpen(true);
+          setWithdrawalHubPage('hub');
+          setWithdrawalHubOpen(true);
         }}
       />
     </div>

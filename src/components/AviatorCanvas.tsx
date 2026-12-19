@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { STACK_AVATARS } from '../lib/avatars';
+import { gameBooster } from '../lib/gameBooster';
 import { formatCurrency, multiplierAtElapsedMs } from '../shared/aviatorMath';
 import type { PublicRoundState } from '../shared/types';
 
@@ -23,6 +24,7 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
   const progressWrapRef = useRef<HTMLDivElement | null>(null);
 
   const roundRef = useRef<PublicRoundState>(round);
+  const boosterRef = useRef(gameBooster.getSnapshot());
   const flightClockStartRef = useRef<number | null>(null);
   const crashClockStartRef = useRef<number | null>(null);
   const prevPhaseRef = useRef<PublicRoundState['phase']>(round.phase);
@@ -45,12 +47,13 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
       if (prevPhase !== 'flying' || flightClockStartRef.current === null) {
         flightClockStartRef.current = estimatedStart;
       } else {
-        // Gently phase-lock clock to server without snapping on network jitter
+        // Gently phase-lock clock to server using adaptive network jitter damping
+        const { hardSnapThresholdMs, clockDriftFactor } = boosterRef.current.allocation;
         const drift = estimatedStart - flightClockStartRef.current;
-        if (Math.abs(drift) > 400) {
+        if (Math.abs(drift) > hardSnapThresholdMs) {
           flightClockStartRef.current = estimatedStart;
         } else {
-          flightClockStartRef.current += drift * 0.08;
+          flightClockStartRef.current += drift * clockDriftFactor;
         }
       }
     } else if (round.phase === 'crashed') {
@@ -75,7 +78,7 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
 
     let width = container.clientWidth || 720;
     let height = container.clientHeight || 340;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let dpr = Math.max(1, Math.min(2, boosterRef.current.allocation.targetDpr || window.devicePixelRatio || 1));
 
     const applySize = () => {
       width = container.clientWidth || 720;
@@ -89,6 +92,16 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
     applySize();
     const ro = new ResizeObserver(() => applySize());
     ro.observe(container);
+
+    const unsubscribeBooster = gameBooster.subscribe((snap) => {
+      const prevDpr = dpr;
+      boosterRef.current = snap;
+      const nextDpr = Math.max(1, Math.min(2, snap.allocation.targetDpr || 1));
+      if (Math.abs(nextDpr - prevDpr) >= 0.05) {
+        dpr = nextDpr;
+        applySize();
+      }
+    });
 
     let rafId = 0;
 
@@ -280,9 +293,18 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
     };
 
     const renderFrame = (now: number) => {
+      if (boosterRef.current.pausedForBackground) {
+        prevFrameTimeRef.current = now;
+        rafId = requestAnimationFrame(renderFrame);
+        return;
+      }
       const r = roundRef.current;
-      const dtSec = Math.min(0.05, Math.max(0.001, (now - prevFrameTimeRef.current) / 1000));
+      const rawDtMs = now - prevFrameTimeRef.current;
+      const dtSec = Math.min(0.05, Math.max(0.001, rawDtMs / 1000));
       prevFrameTimeRef.current = now;
+      if (rawDtMs > 0 && rawDtMs < 250) {
+        gameBooster.recordFrameTime(rawDtMs);
+      }
       const timeSec = now / 1000;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
@@ -330,7 +352,7 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
       ctx.rect(originX, 0, width - originX, originY);
       ctx.clip();
 
-      const rayCount = 24;
+      const rayCount = boosterRef.current.allocation.sunburstRayCount;
       const maxRayLen = Math.hypot(width, height) * 1.3;
       const spinAngle = r.phase === 'flying' ? timeSec * 0.11 : timeSec * 0.025;
       for (let i = 0; i < rayCount; i++) {
@@ -534,6 +556,7 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
     rafId = requestAnimationFrame(renderFrame);
     return () => {
       cancelAnimationFrame(rafId);
+      unsubscribeBooster();
       ro.disconnect();
     };
   }, []);

@@ -1,4 +1,4 @@
-import type { PayoutRail } from './types';
+import type { PayoutRail } from './types.ts';
 
 export interface RailConfig {
   id: PayoutRail;
@@ -22,11 +22,11 @@ export const WITHDRAWAL_RAILS: Record<PayoutRail, RailConfig> = {
     shortName: 'Bank IMPS',
     minAmount: 25,
     maxAmount: 25000,
-    eta: 'Instant – 2 Hours',
-    feeLabel: 'No Fee (₹0.00)',
+    eta: 'Pending Verification',
+    feeLabel: '5% Processing Fee',
     destinationLabel: 'Account Number (Last 4 or Full)',
     destinationPlaceholder: 'e.g. 0048192844',
-    networkLabel: 'IFSC / Routing Code',
+    networkLabel: 'IFSC Code',
     networkPlaceholder: 'e.g. HDFC0001234',
     securityNote: 'Same-name verified bank account required via encrypted INR escrow.',
   },
@@ -36,13 +36,13 @@ export const WITHDRAWAL_RAILS: Record<PayoutRail, RailConfig> = {
     shortName: 'USDC',
     minAmount: 10,
     maxAmount: 50000,
-    eta: '~2 Minutes',
-    feeLabel: '₹1.50 Network Fee',
+    eta: 'Pending Verification',
+    feeLabel: '5% Processing Fee',
     destinationLabel: 'Wallet Address',
     destinationPlaceholder: 'e.g. 0x71C7656EC7ab88b098defB751B7401B5f6d8976F',
     networkLabel: 'Settlement Network',
     networkPlaceholder: 'Base / Arbitrum / Ethereum',
-    securityNote: 'On-chain TX hash generated immediately after PIN & risk clearance.',
+    securityNote: 'On-chain TX hash generated after verification & compliance clearance.',
   },
   card_direct: {
     id: 'card_direct',
@@ -50,8 +50,8 @@ export const WITHDRAWAL_RAILS: Record<PayoutRail, RailConfig> = {
     shortName: 'Card Direct',
     minAmount: 15,
     maxAmount: 10000,
-    eta: 'Instant – 30 Mins',
-    feeLabel: '1.5% (Min ₹1 / Max ₹25)',
+    eta: 'Pending Verification',
+    feeLabel: '5% Processing Fee',
     destinationLabel: 'Card Number',
     destinationPlaceholder: 'e.g. 4242 4242 4242 8842',
     networkLabel: 'Cardholder Name',
@@ -60,17 +60,17 @@ export const WITHDRAWAL_RAILS: Record<PayoutRail, RailConfig> = {
   },
   paypal: {
     id: 'paypal',
-    name: 'UPI / Wallet Verified',
-    shortName: 'UPI / Wallet',
+    name: 'UPI Instant Verified',
+    shortName: 'UPI',
     minAmount: 10,
-    maxAmount: 15000,
-    eta: 'Instant – 15 Mins',
-    feeLabel: '1.0% (Max ₹15)',
-    destinationLabel: 'Verified Payout Email',
-    destinationPlaceholder: 'e.g. payouts@domain.com',
-    networkLabel: 'Region / Handle',
-    networkPlaceholder: 'IN / Global',
-    securityNote: 'Disbursed exclusively to verified accounts matching profile.',
+    maxAmount: 25000,
+    eta: 'Pending Verification',
+    feeLabel: '5% Processing Fee',
+    destinationLabel: 'UPI ID',
+    destinationPlaceholder: 'e.g. name@okaxis',
+    networkLabel: 'Account Holder Name',
+    networkPlaceholder: 'e.g. Aarav Sharma',
+    securityNote: 'Disbursed exclusively to verified UPI accounts matching profile.',
   },
 };
 
@@ -123,21 +123,179 @@ export function calculateWithdrawalQuote(
     };
   }
 
-  let fee = 0;
-  if (rail === 'crypto_usdc') {
-    fee = 1.5;
-  } else if (rail === 'card_direct') {
-    fee = Math.min(25, Math.max(1, Math.round(amount * 0.015 * 100) / 100));
-  } else if (rail === 'paypal') {
-    fee = Math.min(15, Math.round(amount * 0.01 * 100) / 100);
-  }
-
-  const netAmount = Math.round((amount - fee) * 100) / 100;
+  const { fee, netAmount } = calculateFivePercentFee(amount);
   if (netAmount <= 0) {
     return { valid: false, error: 'Net payout after fees must exceed ₹0.00.', amount, fee, netAmount: 0 };
   }
 
   return { valid: true, amount, fee, netAmount };
+}
+
+export const WITHDRAWAL_FEE_PERCENT = 5;
+
+/**
+ * Exact 5% withdrawal fee calculation:
+ * Fee = Withdrawal Amount × 5 / 100
+ * Final Amount = Withdrawal Amount − Fee
+ */
+export function calculateFivePercentFee(rawAmount: number): {
+  amount: number;
+  fee: number;
+  netAmount: number;
+} {
+  if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
+    return { amount: 0, fee: 0, netAmount: 0 };
+  }
+  const amount = Math.round(rawAmount * 100) / 100;
+  const fee = Math.round(((amount * WITHDRAWAL_FEE_PERCENT) / 100) * 100) / 100;
+  const netAmount = Math.round((amount - fee) * 100) / 100;
+  return { amount, fee, netAmount };
+}
+
+export function validateAccountHolderName(raw: string): {
+  valid: boolean;
+  error?: string;
+  clean: string;
+} {
+  const clean = raw.trim().replace(/\s+/g, ' ');
+  if (clean.length < 2) {
+    return { valid: false, error: 'Enter the account holder name (at least 2 characters).', clean };
+  }
+  if (clean.length > 80) {
+    return { valid: false, error: 'Account holder name is too long (max 80 characters).', clean };
+  }
+  if (!/^[a-zA-Z][a-zA-Z\s.'-]*$/.test(clean)) {
+    return { valid: false, error: 'Account holder name must contain letters and spaces only.', clean };
+  }
+  return { valid: true, clean };
+}
+
+export function validateUpiId(raw: string): {
+  valid: boolean;
+  error?: string;
+  clean: string;
+  masked: string;
+} {
+  const clean = raw.trim().toLowerCase();
+  if (!clean) {
+    return { valid: false, error: 'Enter your UPI ID (e.g. name@okaxis).', clean, masked: '' };
+  }
+  if (clean.length > 80 || !/^[a-z0-9._-]{2,64}@[a-z]{2,32}$/.test(clean)) {
+    return { valid: false, error: 'Enter a valid UPI ID (e.g. ranjan.kalapa@ptyes).', clean, masked: '' };
+  }
+  const [user, handle] = clean.split('@');
+  const maskedUser = user.length <= 2 ? `${user[0]}*` : `${user.slice(0, 2)}***${user.slice(-1)}`;
+  return { valid: true, clean, masked: `${maskedUser}@${handle}` };
+}
+
+export function validateIfscCode(raw: string): {
+  valid: boolean;
+  error?: string;
+  clean: string;
+} {
+  const clean = raw.trim().toUpperCase().replace(/\s+/g, '');
+  if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(clean)) {
+    return { valid: false, error: 'Enter a valid 11-character IFSC code (e.g. HDFC0001234).', clean };
+  }
+  return { valid: true, clean };
+}
+
+export function validateBankWithdrawalDetails(payload: {
+  holderName: string;
+  bankName: string;
+  accountNumber: string;
+  confirmAccountNumber: string;
+  ifscCode: string;
+}): {
+  valid: boolean;
+  error?: string;
+  cleanHolder: string;
+  cleanBank: string;
+  cleanAccount: string;
+  cleanIfsc: string;
+  masked: string;
+} {
+  const holderCheck = validateAccountHolderName(payload.holderName);
+  if (!holderCheck.valid) {
+    return {
+      valid: false,
+      error: holderCheck.error,
+      cleanHolder: '',
+      cleanBank: '',
+      cleanAccount: '',
+      cleanIfsc: '',
+      masked: '',
+    };
+  }
+  const cleanBank = payload.bankName.trim().replace(/\s+/g, ' ').slice(0, 64);
+  if (cleanBank.length < 2) {
+    return {
+      valid: false,
+      error: 'Enter your bank name (e.g. HDFC Bank, SBI, ICICI).',
+      cleanHolder: holderCheck.clean,
+      cleanBank: '',
+      cleanAccount: '',
+      cleanIfsc: '',
+      masked: '',
+    };
+  }
+  const cleanAccount = payload.accountNumber.replace(/\s+/g, '');
+  const cleanConfirm = payload.confirmAccountNumber.replace(/\s+/g, '');
+  if (!/^\d{9,18}$/.test(cleanAccount)) {
+    return {
+      valid: false,
+      error: 'Account number must be 9 to 18 digits.',
+      cleanHolder: holderCheck.clean,
+      cleanBank,
+      cleanAccount: '',
+      cleanIfsc: '',
+      masked: '',
+    };
+  }
+  if (cleanAccount !== cleanConfirm) {
+    return {
+      valid: false,
+      error: 'Account numbers do not match. Please re-enter carefully.',
+      cleanHolder: holderCheck.clean,
+      cleanBank,
+      cleanAccount: '',
+      cleanIfsc: '',
+      masked: '',
+    };
+  }
+  const ifscCheck = validateIfscCode(payload.ifscCode);
+  if (!ifscCheck.valid) {
+    return {
+      valid: false,
+      error: ifscCheck.error,
+      cleanHolder: holderCheck.clean,
+      cleanBank,
+      cleanAccount,
+      cleanIfsc: '',
+      masked: '',
+    };
+  }
+  const last4 = cleanAccount.slice(-4);
+  return {
+    valid: true,
+    cleanHolder: holderCheck.clean,
+    cleanBank,
+    cleanAccount,
+    cleanIfsc: ifscCheck.clean,
+    masked: `${cleanBank.slice(0, 14)} •••• ${last4}`,
+  };
+}
+
+export function validateUtrReference(raw: string): {
+  valid: boolean;
+  error?: string;
+  clean: string;
+} {
+  const clean = raw.trim().replace(/\s+/g, '');
+  if (!/^\d{12}$/.test(clean)) {
+    return { valid: false, error: 'Enter a valid 12-digit UPI UTR / Reference number.', clean };
+  }
+  return { valid: true, clean };
 }
 
 export function validateDepositAmount(rawAmount: number): { valid: boolean; error?: string; amount: number } {

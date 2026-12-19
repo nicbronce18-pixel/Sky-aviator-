@@ -7,15 +7,21 @@ import {
   getMultiplierTier,
   multiplierAtElapsedMs,
   verifyProvablyFairRound,
-} from './aviatorMath';
+} from './aviatorMath.ts';
 import {
+  calculateFivePercentFee,
   calculateWithdrawalQuote,
   generateReferenceCode,
   hashSecurityPin,
   isValidPinFormat,
+  validateAccountHolderName,
+  validateBankWithdrawalDetails,
   validateDepositAmount,
+  validateIfscCode,
+  validateUpiId,
+  validateUtrReference,
   validateWithdrawalDestination,
-} from './cashierRules';
+} from './cashierRules.ts';
 
 test('multiplierAtElapsedMs starts at 1.00x and grows monotonically', () => {
   assert.equal(multiplierAtElapsedMs(0), 1.0);
@@ -60,22 +66,63 @@ test('calculatePayout and getMultiplierTier compute accurate currency and tiers'
   assert.equal(getMultiplierTier(75.0), 'epic');
 });
 
-test('calculateWithdrawalQuote enforces rail limits, balance, and fee math', () => {
-  const okBank = calculateWithdrawalQuote('bank_ach', 250, 1000);
+test('calculateWithdrawalQuote enforces 5% fee, rail limits, and balance math', () => {
+  const sample = calculateFivePercentFee(1000);
+  assert.equal(sample.amount, 1000);
+  assert.equal(sample.fee, 50);
+  assert.equal(sample.netAmount, 950);
+
+  const okBank = calculateWithdrawalQuote('bank_ach', 1000, 2000);
   assert.equal(okBank.valid, true);
-  assert.equal(okBank.fee, 0);
-  assert.equal(okBank.netAmount, 250);
+  assert.equal(okBank.fee, 50);
+  assert.equal(okBank.netAmount, 950);
 
   const okUsdc = calculateWithdrawalQuote('crypto_usdc', 100, 1000);
   assert.equal(okUsdc.valid, true);
-  assert.equal(okUsdc.fee, 1.5);
-  assert.equal(okUsdc.netAmount, 98.5);
+  assert.equal(okUsdc.fee, 5);
+  assert.equal(okUsdc.netAmount, 95);
 
   const tooLow = calculateWithdrawalQuote('bank_ach', 10, 1000);
   assert.equal(tooLow.valid, false);
 
   const insufficient = calculateWithdrawalQuote('crypto_usdc', 500, 200);
   assert.equal(insufficient.valid, false);
+});
+
+test('UPI ID, IFSC, bank account matching, holder name, and UTR validators enforce strict formats', () => {
+  const upiOk = validateUpiId('ranjan.kalapa@ptyes');
+  assert.equal(upiOk.valid, true);
+  assert.equal(upiOk.clean, 'ranjan.kalapa@ptyes');
+  assert.equal(validateUpiId('not-a-upi').valid, false);
+
+  assert.equal(validateAccountHolderName('Ranjan Kalapa').valid, true);
+  assert.equal(validateAccountHolderName('A').valid, false);
+
+  assert.equal(validateIfscCode('hdfc0001234').valid, true);
+  assert.equal(validateIfscCode('HDFC0001234').clean, 'HDFC0001234');
+  assert.equal(validateIfscCode('INVALID123').valid, false);
+
+  const bankOk = validateBankWithdrawalDetails({
+    holderName: 'Ranjan Kalapa',
+    bankName: 'HDFC Bank',
+    accountNumber: '50100234567890',
+    confirmAccountNumber: '50100234567890',
+    ifscCode: 'HDFC0001234',
+  });
+  assert.equal(bankOk.valid, true);
+  assert.equal(bankOk.masked, 'HDFC Bank •••• 7890');
+
+  const bankMismatch = validateBankWithdrawalDetails({
+    holderName: 'Ranjan Kalapa',
+    bankName: 'HDFC Bank',
+    accountNumber: '50100234567890',
+    confirmAccountNumber: '50100234567891',
+    ifscCode: 'HDFC0001234',
+  });
+  assert.equal(bankMismatch.valid, false);
+
+  assert.equal(validateUtrReference('412345678901').valid, true);
+  assert.equal(validateUtrReference('12345').valid, false);
 });
 
 test('validateWithdrawalDestination masks sensitive identifiers and rejects malformed destinations', () => {

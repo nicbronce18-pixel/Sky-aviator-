@@ -90,7 +90,7 @@ service cloud.firestore {
       data.rail is string && data.rail in ['bank_ach', 'crypto_usdc', 'card_direct', 'paypal'] &&
       data.destinationMasked is string && data.destinationMasked.size() >= 4 && data.destinationMasked.size() <= 80 &&
       data.amount is number && data.amount >= 10 && data.amount <= 50000 &&
-      data.fee is number && data.fee >= 0 && data.fee <= 500 &&
+      data.fee is number && data.fee >= 0 && data.fee <= 2500 &&
       data.netAmount is number && data.netAmount > 0 && data.netAmount <= data.amount &&
       data.referenceCode is string && data.referenceCode.size() >= 9 && data.referenceCode.size() <= 32 &&
       data.referenceCode.matches('^WD-[A-Z0-9]{6,12}$') &&
@@ -121,6 +121,32 @@ service cloud.firestore {
       data.status is string && data.status in ['won', 'lost'] &&
       data.serverSeedHash is string && data.serverSeedHash.size() >= 16 && data.serverSeedHash.size() <= 128 &&
       data.createdAt is timestamp;
+    }
+
+    function isValidDepositRequest(data, userId) {
+      return data.keys().hasAll([
+        'userId', 'referenceCode', 'utr', 'upiId', 'amount', 'status',
+        'verifiedViaSms', 'mismatchCode', 'rejectionReason', 'smsAmount',
+        'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'userId', 'referenceCode', 'utr', 'upiId', 'amount', 'status',
+        'verifiedViaSms', 'mismatchCode', 'rejectionReason', 'smsAmount',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.userId is string && data.userId == userId && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+      data.referenceCode is string && data.referenceCode.size() >= 9 && data.referenceCode.size() <= 32 &&
+      data.referenceCode.matches('^QR-[A-Z0-9]{6,12}$') &&
+      data.utr is string && data.utr.size() == 12 && data.utr.matches('^[0-9]{12}$') &&
+      data.upiId is string && data.upiId.size() >= 3 && data.upiId.size() <= 80 &&
+      data.amount is number && data.amount >= 10 && data.amount <= 25000 &&
+      data.status is string && data.status in ['pending', 'approved', 'rejected'] &&
+      data.verifiedViaSms is bool &&
+      data.mismatchCode is string && data.mismatchCode.size() <= 32 &&
+      data.mismatchCode in ['', 'UTR_NOT_FOUND', 'UTR_MISMATCH', 'AMOUNT_MISMATCH', 'SMS_ALREADY_USED', 'INVALID_STATUS'] &&
+      data.rejectionReason is string && data.rejectionReason.size() <= 240 &&
+      data.smsAmount is number && data.smsAmount >= 0 && data.smsAmount <= 1000000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
     }
 
     match /users/{userId} {
@@ -198,6 +224,28 @@ service cloud.firestore {
           isValidBetRecord(incoming(), userId) &&
           incoming().createdAt == request.time;
         allow update: if false;
+        allow delete: if false;
+      }
+
+      match /depositRequests/{depositId} {
+        allow get: if isValidId(userId) && isValidId(depositId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(depositId) && isOwner(userId) &&
+          isValidDepositRequest(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(depositId) && isOwner(userId) &&
+          isValidDepositRequest(incoming(), userId) &&
+          existing().status == 'pending' &&
+          incoming().status in ['approved', 'rejected'] &&
+          incoming().userId == existing().userId &&
+          incoming().referenceCode == existing().referenceCode &&
+          incoming().utr == existing().utr &&
+          incoming().upiId == existing().upiId &&
+          incoming().amount == existing().amount &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'verifiedViaSms', 'mismatchCode', 'rejectionReason', 'smsAmount', 'updatedAt']);
         allow delete: if false;
       }
     }

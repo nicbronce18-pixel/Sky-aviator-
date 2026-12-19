@@ -16,6 +16,7 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import type {
+  QrDepositRequestRecord,
   SavedPaymentMethod,
   SettledBetRecord,
   WalletSummary,
@@ -132,13 +133,15 @@ export async function fetchUserAccountBundle(uid: string): Promise<{
   paymentMethods: SavedPaymentMethod[];
   withdrawals: WithdrawalRecord[];
   bets: SettledBetRecord[];
+  depositRequests: QrDepositRequestRecord[];
 }> {
   const methodsPath = `users/${uid}/paymentMethods`;
   const withdrawalsPath = `users/${uid}/withdrawals`;
   const betsPath = `users/${uid}/bets`;
+  const depositsPath = `users/${uid}/depositRequests`;
 
   try {
-    const [methodsSnap, withdrawalsSnap, betsSnap] = await Promise.all([
+    const [methodsSnap, withdrawalsSnap, betsSnap, depositsSnap] = await Promise.all([
       getDocs(
         query(
           collection(db, methodsPath),
@@ -161,6 +164,14 @@ export async function fetchUserAccountBundle(uid: string): Promise<{
           where('userId', '==', uid),
           orderBy('createdAt', 'desc'),
           limit(40)
+        )
+      ),
+      getDocs(
+        query(
+          collection(db, depositsPath),
+          where('userId', '==', uid),
+          orderBy('createdAt', 'desc'),
+          limit(30)
         )
       ),
     ]);
@@ -216,9 +227,33 @@ export async function fetchUserAccountBundle(uid: string): Promise<{
       };
     });
 
-    return { paymentMethods, withdrawals, bets };
+    const depositRequests: QrDepositRequestRecord[] = depositsSnap.docs.map((d) => {
+      const data = d.data();
+      const status =
+        data.status === 'approved' || data.status === 'rejected' ? data.status : 'pending';
+      return {
+        id: d.id,
+        referenceCode: String(data.referenceCode),
+        utr: String(data.utr),
+        upiId: String(data.upiId),
+        amount: Number(data.amount),
+        status,
+        createdAt: toMillis(data.createdAt),
+        updatedAt: toMillis(data.updatedAt),
+        verifiedViaSms: Boolean(data.verifiedViaSms),
+        mismatchCode: data.mismatchCode ? String(data.mismatchCode) : null,
+        rejectionReason: data.rejectionReason ? String(data.rejectionReason) : null,
+        smsAmount: Number(data.smsAmount ?? 0) > 0 ? Number(data.smsAmount) : null,
+      };
+    });
+
+    return { paymentMethods, withdrawals, bets, depositRequests };
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, `${methodsPath} / ${withdrawalsPath} / ${betsPath}`);
+    handleFirestoreError(
+      error,
+      OperationType.LIST,
+      `${methodsPath} / ${withdrawalsPath} / ${betsPath} / ${depositsPath}`
+    );
   }
 }
 
@@ -316,5 +351,55 @@ export async function saveBetRecordToFirestore(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function saveDepositRequestToFirestore(
+  uid: string,
+  deposit: QrDepositRequestRecord
+): Promise<void> {
+  const path = `users/${uid}/depositRequests/${deposit.id}`;
+  try {
+    await setDoc(doc(db, 'users', uid, 'depositRequests', deposit.id), {
+      userId: uid,
+      referenceCode: deposit.referenceCode.slice(0, 32),
+      utr: deposit.utr.replace(/\D/g, '').slice(0, 12),
+      upiId: deposit.upiId.slice(0, 80),
+      amount: Math.max(10, Math.min(25000, Math.round(deposit.amount * 100) / 100)),
+      status: deposit.status,
+      verifiedViaSms: Boolean(deposit.verifiedViaSms),
+      mismatchCode: (deposit.mismatchCode ?? '').slice(0, 32),
+      rejectionReason: (deposit.rejectionReason ?? '').slice(0, 240),
+      smsAmount:
+        typeof deposit.smsAmount === 'number' && Number.isFinite(deposit.smsAmount) && deposit.smsAmount >= 0
+          ? Math.round(deposit.smsAmount * 100) / 100
+          : 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateDepositRequestStatusInFirestore(
+  uid: string,
+  deposit: QrDepositRequestRecord
+): Promise<void> {
+  const path = `users/${uid}/depositRequests/${deposit.id}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'depositRequests', deposit.id), {
+      status: deposit.status === 'approved' || deposit.status === 'rejected' ? deposit.status : 'pending',
+      verifiedViaSms: Boolean(deposit.verifiedViaSms),
+      mismatchCode: (deposit.mismatchCode ?? '').slice(0, 32),
+      rejectionReason: (deposit.rejectionReason ?? '').slice(0, 240),
+      smsAmount:
+        typeof deposit.smsAmount === 'number' && Number.isFinite(deposit.smsAmount) && deposit.smsAmount >= 0
+          ? Math.round(deposit.smsAmount * 100) / 100
+          : 0,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }

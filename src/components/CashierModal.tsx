@@ -7,10 +7,7 @@ import {
   CheckCircle2,
   Coins,
   CreditCard,
-  Eye,
-  EyeOff,
   Loader2,
-  Lock,
   Plus,
   ReceiptText,
   ShieldCheck,
@@ -23,7 +20,6 @@ import {
 import { formatCurrency } from '../shared/aviatorMath';
 import {
   calculateWithdrawalQuote,
-  isValidPinFormat,
   validateDepositAmount,
   validateWithdrawalDestination,
   WITHDRAWAL_RAILS,
@@ -68,10 +64,10 @@ interface CashierModalProps {
   onSubmitWithdrawal: (payload: {
     methodId: string;
     amount: number;
-    pin: string;
+    pin?: string;
   }) => Promise<WithdrawalRecord>;
   onCancelWithdrawal: (withdrawalId: string) => Promise<void>;
-  onUpdatePin: (pin: string) => Promise<void>;
+  onUpdatePin?: (pin: string) => Promise<void>;
   onSignIn: () => Promise<void>;
 }
 
@@ -152,7 +148,7 @@ const PaymentBrandBadge: React.FC<{ kind: 'upi' | 'bank' | 'card' | 'crypto' }> 
           UPI
           <svg viewBox="0 0 10 12" className="w-2.5 h-3 ml-[1px]" aria-hidden="true">
             <path d="M1 1L6 6L1 11" fill="none" stroke="#F58220" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-            <path d="M4.2 1L9.2 6L4.2 11" fill="none" stroke="#097939" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+            <path d="M4.2 1L9.2 6L4.2 11" fill="none" stroke="#E51937" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </span>
       </div>
@@ -173,8 +169,8 @@ const PaymentBrandBadge: React.FC<{ kind: 'upi' | 'bank' | 'card' | 'crypto' }> 
     );
   }
   return (
-    <div className="w-11 h-11 rounded-xl bg-[#E8F8F0] border border-white/10 flex items-center justify-center shrink-0">
-      <Coins className="w-5 h-5 text-[#059669]" />
+    <div className="w-11 h-11 rounded-xl bg-[#FCE8EC] border border-white/10 flex items-center justify-center shrink-0">
+      <Coins className="w-5 h-5 text-[#C91430]" />
     </div>
   );
 };
@@ -193,7 +189,6 @@ export const CashierModal: React.FC<CashierModalProps> = ({
   onDeletePaymentMethod,
   onSubmitWithdrawal,
   onCancelWithdrawal,
-  onUpdatePin,
   onSignIn,
 }) => {
   const [tab, setTab] = useState<'withdraw' | 'deposit' | 'history'>(initialTab);
@@ -209,8 +204,6 @@ export const CashierModal: React.FC<CashierModalProps> = ({
 
   // Withdraw form fields
   const [withdrawAmount, setWithdrawAmount] = useState('500');
-  const [withdrawPin, setWithdrawPin] = useState('');
-  const [showWithdrawPin, setShowWithdrawPin] = useState(false);
 
   // Deposit form fields
   const [depositAmount, setDepositAmount] = useState('500');
@@ -221,10 +214,6 @@ export const CashierModal: React.FC<CashierModalProps> = ({
     ref: string;
     time: string;
   } | null>(null);
-
-  // Security PIN management
-  const [newPinInput, setNewPinInput] = useState('');
-  const [showNewPin, setShowNewPin] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
@@ -316,19 +305,13 @@ export const CashierModal: React.FC<CashierModalProps> = ({
       setFeedback({ kind: 'error', text: quote.error || 'Invalid withdrawal amount.' });
       return;
     }
-    if (!isValidPinFormat(withdrawPin)) {
-      setFeedback({ kind: 'error', text: 'Enter a valid 4–6 digit numeric withdrawal PIN.' });
-      return;
-    }
 
     setBusy(true);
     try {
       const wd = await onSubmitWithdrawal({
         methodId: selectedMethodId,
         amount: quote.amount,
-        pin: withdrawPin,
       });
-      setWithdrawPin('');
       setFeedback({
         kind: 'success',
         text: `Withdrawal ${wd.referenceCode} submitted · ${formatCurrency(wd.netAmount)} net payout via ${railCfg.shortName}.`,
@@ -377,25 +360,6 @@ export const CashierModal: React.FC<CashierModalProps> = ({
     }
   };
 
-  const handlePinSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setFeedback(null);
-    if (!isValidPinFormat(newPinInput)) {
-      setFeedback({ kind: 'error', text: 'Security PIN must be 4 to 6 digits.' });
-      return;
-    }
-    setBusy(true);
-    try {
-      await onUpdatePin(newPinInput);
-      setNewPinInput('');
-      setFeedback({ kind: 'success', text: 'Withdrawal Security PIN updated.' });
-    } catch (err) {
-      setFeedback({ kind: 'error', text: err instanceof Error ? err.message : 'Failed to update PIN.' });
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const totalHistoryCount = withdrawals.length + depositHistory.length;
 
   return (
@@ -410,8 +374,8 @@ export const CashierModal: React.FC<CashierModalProps> = ({
         {/* Premium Top Header */}
         <div className="flex items-center justify-between px-4 sm:px-6 py-4 bg-[#0F1720] border-b border-[#1A2633]">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-[#1EE082]/12 border border-[#1EE082]/25 flex items-center justify-center shrink-0">
-              <ShieldCheck className="w-5 h-5 text-[#1EE082]" />
+            <div className="w-9 h-9 rounded-xl bg-[#E51937]/15 border border-[#E51937]/30 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-5 h-5 text-[#E51937]" />
             </div>
             <div>
               <h2 id="cashier-modal-title" className="font-display text-base sm:text-lg font-bold text-white leading-tight">
@@ -440,7 +404,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#849BB1]">
-                    <Wallet className="w-3.5 h-3.5 text-[#1EE082] shrink-0" />
+                    <Wallet className="w-3.5 h-3.5 text-[#E51937] shrink-0" />
                     <span>Available Balance</span>
                   </div>
                   <div
@@ -471,7 +435,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                 </div>
                 <div className="pl-3 border-l border-[#1D2E3C]">
                   <div className="text-[11px] text-[#7D93A8]">Total Withdrawn</div>
-                  <div className="font-mono-tabular text-sm font-bold text-[#1EE082] mt-0.5">
+                  <div className="font-mono-tabular text-sm font-bold text-[#FF4D67] mt-0.5">
                     {formatInrPlain(wallet.totalWithdrawn)}
                   </div>
                 </div>
@@ -491,7 +455,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                 }}
                 className={`py-2 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
                   tab === 'deposit'
-                    ? 'bg-[#1EE082] text-[#04170E] shadow-sm'
+                    ? 'bg-[#E51937] text-white shadow-sm'
                     : 'text-[#899EB3] hover:text-white'
                 }`}
               >
@@ -540,13 +504,13 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                 className={`px-3.5 py-2.5 rounded-xl border text-xs font-semibold flex items-start gap-2 ${
                   feedback.kind === 'error'
                     ? 'bg-rose-500/10 border-rose-500/35 text-rose-300'
-                    : 'bg-[#1EE082]/10 border-[#1EE082]/35 text-[#86F5BF]'
+                    : 'bg-[#E51937]/12 border-[#E51937]/40 text-[#FF8598]'
                 }`}
               >
                 {feedback.kind === 'error' ? (
                   <XCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
                 ) : (
-                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#1EE082]" />
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#FF4D67]" />
                 )}
                 <span>{feedback.text}</span>
               </div>
@@ -555,12 +519,12 @@ export const CashierModal: React.FC<CashierModalProps> = ({
             {/* ===================== DEPOSIT TAB ===================== */}
             {tab === 'deposit' && (
               depositReceipt ? (
-                <div className="bg-[#101B24] border border-[#1EE082]/30 rounded-2xl p-5 text-center space-y-4">
-                  <div className="w-12 h-12 rounded-full bg-[#1EE082]/15 border border-[#1EE082]/35 mx-auto flex items-center justify-center">
-                    <CheckCircle2 className="w-7 h-7 text-[#1EE082]" />
+                <div className="bg-[#101B24] border border-[#E51937]/35 rounded-2xl p-5 text-center space-y-4">
+                  <div className="w-12 h-12 rounded-full bg-[#E51937]/15 border border-[#E51937]/40 mx-auto flex items-center justify-center">
+                    <CheckCircle2 className="w-7 h-7 text-[#FF4D67]" />
                   </div>
                   <div>
-                    <div className="text-xs font-semibold uppercase tracking-wider text-[#1EE082]">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-[#FF4D67]">
                       Deposit Confirmed
                     </div>
                     <div className="font-mono-tabular text-3xl font-extrabold text-white mt-1">
@@ -582,7 +546,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                     </div>
                     <div className="flex justify-between">
                       <span className="text-[#7E95AB]">Fee</span>
-                      <span className="font-semibold text-[#1EE082]">₹0.00 (Free)</span>
+                      <span className="font-semibold text-[#FF4D67]">₹0.00 (Free)</span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-[#7E95AB]">Processed At</span>
@@ -605,7 +569,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                     <button
                       type="button"
                       onClick={onClose}
-                      className="py-2.5 rounded-xl bg-[#1EE082] hover:bg-[#17CC74] text-[#051810] text-xs font-bold"
+                      className="py-2.5 rounded-xl bg-[#E51937] hover:bg-[#F52443] text-white text-xs font-bold"
                     >
                       Play Aviator
                     </button>
@@ -626,7 +590,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                             onClick={() => setDepositSource(src.id)}
                             className={`relative p-3 rounded-xl border text-left transition-all ${
                               active
-                                ? 'bg-[#13242F] border-[#1EE082]/70 shadow-[0_0_0_1px_rgba(30,224,130,0.2)]'
+                                ? 'bg-[#1D1216] border-[#E51937]/75 shadow-[0_0_0_1px_rgba(229,25,55,0.22)]'
                                 : 'bg-[#0F1720] border-[#1D2B38] hover:border-[#2C4052]'
                             }`}
                           >
@@ -643,7 +607,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                                 }
                               />
                               {active && (
-                                <span className="w-5 h-5 rounded-full bg-[#1EE082] text-[#04170E] flex items-center justify-center shrink-0">
+                                <span className="w-5 h-5 rounded-full bg-[#E51937] text-white flex items-center justify-center shrink-0">
                                   <Check className="w-3 h-3 stroke-[3]" />
                                 </span>
                               )}
@@ -664,8 +628,8 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                       </label>
                       <span className="text-[11px] text-[#7E95AB]">Min ₹10 · Max ₹25,000</span>
                     </div>
-                    <div className="flex items-center bg-[#090F15] border border-[#223242] focus-within:border-[#1EE082] rounded-xl px-4 py-3 gap-2 transition-colors">
-                      <span className="text-2xl font-extrabold text-[#1EE082] select-none">₹</span>
+                    <div className="flex items-center bg-[#090F15] border border-[#223242] focus-within:border-[#E51937] rounded-xl px-4 py-3 gap-2 transition-colors">
+                      <span className="text-2xl font-extrabold text-[#FF4D67] select-none">₹</span>
                       <input
                         id="deposit-amount-input"
                         type="number"
@@ -689,7 +653,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                             onClick={() => setDepositAmount(String(val))}
                             className={`py-2 rounded-lg text-xs font-mono-tabular font-bold border transition-colors ${
                               selected
-                                ? 'bg-[#1EE082]/15 border-[#1EE082]/60 text-[#1EE082]'
+                                ? 'bg-[#E51937]/15 border-[#E51937]/65 text-[#FF4D67]'
                                 : 'bg-[#0F1720] hover:bg-[#172430] border-[#1D2B38] text-[#B8C7D6]'
                             }`}
                           >
@@ -712,11 +676,11 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                     </div>
                     <div className="flex justify-between">
                       <span className="text-[#7E95AB]">Platform Fee</span>
-                      <span className="font-bold text-[#1EE082]">₹0.00 (Free)</span>
+                      <span className="font-bold text-[#FF4D67]">₹0.00 (Free)</span>
                     </div>
                     <div className="pt-2 border-t border-[#1D2C3A] flex justify-between items-center">
                       <span className="font-semibold text-white">Total Wallet Credit</span>
-                      <span className="font-mono-tabular text-base font-extrabold text-[#1EE082]">
+                      <span className="font-mono-tabular text-base font-extrabold text-[#FF4D67]">
                         {depositCheck.valid ? formatInrPlain(depositCheck.amount) : '₹0.00'}
                       </span>
                     </div>
@@ -726,7 +690,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                     type="submit"
                     data-testid="submit-deposit-btn"
                     disabled={busy || !depositCheck.valid}
-                    className="w-full py-3.5 px-4 bg-[#1EE082] hover:bg-[#17CC74] active:scale-[0.99] text-[#051810] font-display font-extrabold text-sm rounded-xl transition-all disabled:opacity-45 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2 shadow-lg shadow-[#1EE082]/15"
+                    className="w-full py-3.5 px-4 bg-[#E51937] hover:bg-[#F52443] active:scale-[0.99] text-white font-display font-extrabold text-sm rounded-xl transition-all disabled:opacity-45 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2 shadow-lg shadow-[#E51937]/20"
                   >
                     {busy ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
@@ -769,11 +733,11 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                           }}
                           className={`p-2.5 rounded-xl border text-left transition-all ${
                             active
-                              ? 'bg-[#13242F] border-[#1EE082]/70 text-white'
+                              ? 'bg-[#1D1216] border-[#E51937]/75 text-white'
                               : 'bg-[#0F1720] border-[#1D2B38] text-[#9FB2C5] hover:border-[#2C4052]'
                           }`}
                         >
-                          <Icon className={`w-4 h-4 mb-1.5 ${active ? 'text-[#1EE082]' : 'text-[#849BB1]'}`} />
+                          <Icon className={`w-4 h-4 mb-1.5 ${active ? 'text-[#FF4D67]' : 'text-[#849BB1]'}`} />
                           <div className="text-xs font-bold leading-tight">{cfg.shortName}</div>
                           <div className="text-[10px] text-[#7E95AB] mt-0.5 truncate">
                             Min ₹{cfg.minAmount}
@@ -793,7 +757,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setShowAddMethod((v) => !v)}
-                      className="inline-flex items-center gap-1 text-xs font-bold text-[#1EE082] hover:text-[#4DF0A0]"
+                      className="inline-flex items-center gap-1 text-xs font-bold text-[#FF4D67] hover:text-[#FF8598]"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       <span>{showAddMethod ? 'Cancel' : 'Add Account'}</span>
@@ -815,7 +779,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                             value={newLabel}
                             onChange={(e) => setNewLabel(e.target.value)}
                             placeholder="e.g. HDFC Savings"
-                            className="w-full bg-[#101922] border border-[#243647] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#1EE082]"
+                            className="w-full bg-[#101922] border border-[#243647] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#E51937]"
                           />
                         </div>
                         <div>
@@ -827,7 +791,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                             value={newNetwork}
                             onChange={(e) => setNewNetwork(e.target.value)}
                             placeholder={railCfg.networkPlaceholder}
-                            className="w-full bg-[#101922] border border-[#243647] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#1EE082]"
+                            className="w-full bg-[#101922] border border-[#243647] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#E51937]"
                           />
                         </div>
                       </div>
@@ -840,13 +804,13 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                           value={newDestination}
                           onChange={(e) => setNewDestination(e.target.value)}
                           placeholder={railCfg.destinationPlaceholder}
-                          className="w-full bg-[#101922] border border-[#243647] rounded-lg px-3 py-2 text-xs font-mono-tabular text-white focus:outline-none focus:border-[#1EE082]"
+                          className="w-full bg-[#101922] border border-[#243647] rounded-lg px-3 py-2 text-xs font-mono-tabular text-white focus:outline-none focus:border-[#E51937]"
                         />
                       </div>
                       <button
                         type="submit"
                         disabled={busy}
-                        className="w-full sm:w-auto px-4 py-2 bg-[#1EE082] hover:bg-[#17CC74] text-[#051810] text-xs font-extrabold rounded-lg transition-colors disabled:opacity-50"
+                        className="w-full sm:w-auto px-4 py-2 bg-[#E51937] hover:bg-[#F52443] text-white text-xs font-extrabold rounded-lg transition-colors disabled:opacity-50"
                       >
                         Save Payout Account
                       </button>
@@ -876,7 +840,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                             key={m.id}
                             className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border transition-all ${
                               selected
-                                ? 'bg-[#13242F] border-[#1EE082]/65'
+                                ? 'bg-[#1D1216] border-[#E51937]/70'
                                 : 'bg-[#0F1720] border-[#1D2B38] hover:border-[#2C4052]'
                             }`}
                           >
@@ -888,7 +852,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                               <span
                                 className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
                                   selected
-                                    ? 'bg-[#1EE082] border-[#1EE082] text-[#051810]'
+                                    ? 'bg-[#E51937] border-[#E51937] text-white'
                                     : 'border-[#3A4F63]'
                                 }`}
                               >
@@ -937,15 +901,15 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                                 String(Math.max(0, Math.floor(wallet.balance * pct.mult)))
                               )
                             }
-                            className="px-2 py-0.5 rounded bg-[#15222E] hover:bg-[#1E3142] text-[10px] font-bold text-[#1EE082] border border-[#233748]"
+                            className="px-2 py-0.5 rounded bg-[#15222E] hover:bg-[#25171B] text-[10px] font-bold text-[#FF4D67] border border-[#233748]"
                           >
                             {pct.label}
                           </button>
                         ))}
                       </div>
                     </div>
-                    <div className="flex items-center bg-[#090F15] border border-[#223242] focus-within:border-[#1EE082] rounded-xl px-4 py-2.5 gap-2 transition-colors">
-                      <span className="text-xl font-extrabold text-[#1EE082] select-none">₹</span>
+                    <div className="flex items-center bg-[#090F15] border border-[#223242] focus-within:border-[#E51937] rounded-xl px-4 py-2.5 gap-2 transition-colors">
+                      <span className="text-xl font-extrabold text-[#FF4D67] select-none">₹</span>
                       <input
                         id="withdraw-amount-input"
                         type="number"
@@ -960,37 +924,6 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Security PIN Input */}
-                  <div>
-                    <label
-                      htmlFor="withdraw-pin-input"
-                      className="flex items-center gap-1.5 text-xs font-semibold text-[#B4C4D4] mb-1.5"
-                    >
-                      <Lock className="w-3.5 h-3.5 text-amber-400" />
-                      <span>{wallet.hasPin ? 'Security PIN (4–6 Digits)' : 'Create 4–6 Digit Security PIN'}</span>
-                    </label>
-                    <div className="flex items-center bg-[#090F15] border border-[#223242] focus-within:border-[#1EE082] rounded-xl px-3.5 py-2.5 gap-2">
-                      <input
-                        id="withdraw-pin-input"
-                        type={showWithdrawPin ? 'text' : 'password'}
-                        inputMode="numeric"
-                        maxLength={6}
-                        value={withdrawPin}
-                        onChange={(e) => setWithdrawPin(e.target.value.replace(/\D/g, ''))}
-                        placeholder={wallet.hasPin ? 'Enter PIN to authorize' : 'Set a 4–6 digit PIN'}
-                        className="w-full min-w-0 bg-transparent text-sm font-mono-tabular tracking-[0.22em] text-white placeholder:tracking-normal focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        aria-label={showWithdrawPin ? 'Hide PIN' : 'Show PIN'}
-                        onClick={() => setShowWithdrawPin((v) => !v)}
-                        className="text-[#7D93A8] hover:text-white"
-                      >
-                        {showWithdrawPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
-                  </div>
-
                   {/* Live Fee & Net Breakdown */}
                   <div className="bg-[#0F1720] border border-[#1C2A37] rounded-xl p-3.5 space-y-2 text-xs">
                     <div className="flex justify-between">
@@ -999,7 +932,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                     </div>
                     <div className="flex justify-between">
                       <span className="text-[#7E95AB]">Processing Fee</span>
-                      <span className={`font-mono-tabular font-semibold ${quote.fee === 0 ? 'text-[#1EE082]' : 'text-zinc-200'}`}>
+                      <span className={`font-mono-tabular font-semibold ${quote.fee === 0 ? 'text-[#FF4D67]' : 'text-zinc-200'}`}>
                         {quote.fee === 0 ? '₹0.00 (Free)' : formatInrPlain(quote.fee)}
                       </span>
                     </div>
@@ -1009,7 +942,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                     </div>
                     <div className="pt-2 border-t border-[#1D2C3A] flex justify-between items-center">
                       <span className="font-semibold text-white">You Receive</span>
-                      <span className="font-mono-tabular text-base font-extrabold text-[#1EE082]">
+                      <span className="font-mono-tabular text-base font-extrabold text-[#FF4D67]">
                         {formatInrPlain(quote.netAmount)}
                       </span>
                     </div>
@@ -1022,7 +955,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                     type="submit"
                     data-testid="submit-withdrawal-btn"
                     disabled={busy || !selectedMethodId || !quote.valid}
-                    className="w-full py-3.5 px-4 bg-[#1EE082] hover:bg-[#17CC74] active:scale-[0.99] text-[#051810] font-display font-extrabold text-sm rounded-xl transition-all disabled:opacity-45 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2 shadow-lg shadow-[#1EE082]/15"
+                    className="w-full py-3.5 px-4 bg-[#E51937] hover:bg-[#F52443] active:scale-[0.99] text-white font-display font-extrabold text-sm rounded-xl transition-all disabled:opacity-45 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2 shadow-lg shadow-[#E51937]/20"
                   >
                     {busy ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
@@ -1050,13 +983,13 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                     onClick={() => setHistorySubTab('withdrawals')}
                     className={`pb-2.5 pt-1 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 border-b-2 transition-colors ${
                       historySubTab === 'withdrawals'
-                        ? 'border-[#1EE082] text-white'
+                        ? 'border-[#E51937] text-white'
                         : 'border-transparent text-[#7D93A8] hover:text-zinc-200'
                     }`}
                   >
                     <span
                       className={`w-3.5 h-3 rounded-[3px] inline-block ${
-                        historySubTab === 'withdrawals' ? 'bg-[#1EE082]' : 'bg-[#425568]'
+                        historySubTab === 'withdrawals' ? 'bg-[#E51937]' : 'bg-[#425568]'
                       }`}
                     />
                     <span>Withdrawal History</span>
@@ -1067,13 +1000,13 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                     onClick={() => setHistorySubTab('deposits')}
                     className={`pb-2.5 pt-1 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 border-b-2 transition-colors ${
                       historySubTab === 'deposits'
-                        ? 'border-[#1EE082] text-white'
+                        ? 'border-[#E51937] text-white'
                         : 'border-transparent text-[#7D93A8] hover:text-zinc-200'
                     }`}
                   >
                     <Wallet
                       className={`w-4 h-4 ${
-                        historySubTab === 'deposits' ? 'text-[#1EE082]' : 'text-[#647B92]'
+                        historySubTab === 'deposits' ? 'text-[#E51937]' : 'text-[#647B92]'
                       }`}
                     />
                     <span>Deposit History</span>
@@ -1109,9 +1042,9 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                             ? 'FAILED'
                             : 'PENDING';
                         const statusClasses = isSuccess
-                          ? 'bg-[#12B76A] text-white'
+                          ? 'bg-[#E51937] text-white'
                           : isFailed
-                            ? 'bg-[#E53935] text-white'
+                            ? 'bg-[#3A161C] text-[#FF99A8] border border-[#E51937]/40'
                             : 'bg-[#D97706] text-white';
 
                         return (
@@ -1201,14 +1134,16 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                             <div className="flex flex-col items-end gap-1.5 shrink-0">
                               <div
                                 className={`font-mono-tabular text-sm sm:text-[15px] font-extrabold ${
-                                  isSuccess ? 'text-[#1EE082]' : 'text-[#F04438]'
+                                  isSuccess ? 'text-[#FF4D67]' : 'text-[#FF8598]'
                                 }`}
                               >
                                 {isSuccess ? `+${formatInrPlain(dep.amount)}` : formatInrPlain(dep.amount)}
                               </div>
                               <span
                                 className={`inline-flex items-center justify-center px-3 py-0.5 rounded-md text-[10px] font-extrabold tracking-wider uppercase ${
-                                  isSuccess ? 'bg-[#12B76A] text-white' : 'bg-[#E53935] text-white'
+                                  isSuccess
+                                    ? 'bg-[#E51937] text-white'
+                                    : 'bg-[#3A161C] text-[#FF99A8] border border-[#E51937]/40'
                                 }`}
                               >
                                 {isSuccess ? 'SUCCESS' : 'FAILED'}
@@ -1221,50 +1156,6 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                   )
                 )}
 
-                {/* Security PIN Card cleanly below history list */}
-                <form
-                  onSubmit={handlePinSave}
-                  className="bg-[#0F1720] border border-[#1C2A37] rounded-xl p-3.5 flex flex-wrap items-end justify-between gap-3 mt-2"
-                >
-                  <div className="flex-1 min-w-[180px]">
-                    <label
-                      htmlFor="update-pin-input"
-                      className="flex items-center gap-1.5 text-[11px] font-semibold text-[#B4C4D4] mb-1.5"
-                    >
-                      <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                      <span className="whitespace-nowrap">
-                        {wallet.hasPin ? 'Update Withdrawal PIN' : 'Set Withdrawal PIN'}
-                      </span>
-                    </label>
-                    <div className="flex items-center bg-[#090F15] border border-[#223242] focus-within:border-[#1EE082] rounded-lg px-3 py-1.5 gap-2">
-                      <input
-                        id="update-pin-input"
-                        type={showNewPin ? 'text' : 'password'}
-                        inputMode="numeric"
-                        maxLength={6}
-                        value={newPinInput}
-                        onChange={(e) => setNewPinInput(e.target.value.replace(/\D/g, ''))}
-                        placeholder="Enter 4–6 digits"
-                        className="w-full min-w-0 bg-transparent text-xs font-mono-tabular tracking-[0.2em] text-white placeholder:tracking-normal focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        aria-label={showNewPin ? 'Hide new PIN' : 'Show new PIN'}
-                        onClick={() => setShowNewPin((v) => !v)}
-                        className="text-[#7D93A8] hover:text-white"
-                      >
-                        {showNewPin ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                      </button>
-                    </div>
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="px-4 py-1.5 bg-[#1EE082] hover:bg-[#17CC74] text-[#051810] text-xs font-extrabold rounded-lg transition-colors"
-                  >
-                    Save PIN
-                  </button>
-                </form>
               </div>
             )}
           </div>

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Minus, Plus } from 'lucide-react';
-import { calculatePayout, formatCurrency } from '../shared/aviatorMath';
+import { calculatePayout } from '../shared/aviatorMath';
 import type { LiveBetEntry, RoundPhase } from '../shared/types';
 
 interface BettingPanelProps {
