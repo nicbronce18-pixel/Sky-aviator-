@@ -1,0 +1,158 @@
+export type RoundPhase = 'betting' | 'flying' | 'crashed';
+
+export type PayoutRail = 'bank_ach' | 'crypto_usdc' | 'card_direct' | 'paypal';
+
+export type WithdrawalStatus = 'pending_review' | 'processing' | 'completed' | 'cancelled';
+
+export interface RoundHistoryItem {
+  roundId: string;
+  crashMultiplier: number;
+  serverSeedHash: string;
+  serverSeed: string;
+  clientSeed: string;
+  nonce: number;
+  timestamp: number;
+}
+
+export interface LiveBetEntry {
+  betId: string;
+  sessionId: string;
+  playerName: string;
+  roundId: string;
+  panelIndex: 0 | 1;
+  amount: number;
+  autoCashout: number | null;
+  status: 'active' | 'cashed_out' | 'lost';
+  cashoutMultiplier: number | null;
+  payout: number | null;
+  createdAt: number;
+  avatarId?: number;
+  isBot?: boolean;
+}
+
+export interface RoundLobbyStats {
+  totalBetsCount: number;
+  cashedOutCount: number;
+  totalWinUsd: number;
+}
+
+export interface PublicRoundState {
+  roundId: string;
+  phase: RoundPhase;
+  multiplier: number;
+  elapsedMs: number;
+  bettingEndsAt: number | null;
+  phaseStartedAt: number;
+  serverSeedHash: string;
+  clientSeed: string;
+  nonce: number;
+  revealedServerSeed: string | null;
+  crashMultiplier: number | null;
+}
+
+export interface SavedPaymentMethod {
+  id: string;
+  userId: string;
+  rail: PayoutRail;
+  label: string;
+  destinationMasked: string;
+  networkOrRouting: string;
+  isVerified: boolean;
+  createdAt: number;
+}
+
+export interface WithdrawalRecord {
+  id: string;
+  userId: string;
+  methodId: string;
+  rail: PayoutRail;
+  destinationMasked: string;
+  amount: number;
+  fee: number;
+  netAmount: number;
+  referenceCode: string;
+  status: WithdrawalStatus;
+  securityVerified: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SettledBetRecord {
+  id: string;
+  userId: string;
+  roundId: string;
+  panelIndex: 0 | 1;
+  amount: number;
+  autoCashout: number;
+  cashoutMultiplier: number;
+  payout: number;
+  profit: number;
+  status: 'won' | 'lost';
+  serverSeedHash: string;
+  createdAt: number;
+}
+
+export interface WalletSummary {
+  balance: number;
+  lockedBalance: number;
+  totalDeposited: number;
+  totalWithdrawn: number;
+  hasPin: boolean;
+  kycTier: 'standard' | 'verified';
+}
+
+export type ServerWsMessage =
+  | {
+      type: 'init';
+      sessionId: string;
+      round: PublicRoundState;
+      history: RoundHistoryItem[];
+      liveBets: LiveBetEntry[];
+      previousBets: LiveBetEntry[];
+      stats: RoundLobbyStats;
+      wallet: WalletSummary;
+    }
+  | {
+      type: 'round:state';
+      round: PublicRoundState;
+      history?: RoundHistoryItem[];
+      stats?: RoundLobbyStats;
+      previousBets?: LiveBetEntry[];
+    }
+  | {
+      type: 'round:tick';
+      roundId: string;
+      multiplier: number;
+      elapsedMs: number;
+    }
+  | {
+      type: 'bets:snapshot';
+      roundId: string;
+      liveBets: LiveBetEntry[];
+      stats?: RoundLobbyStats;
+    }
+  | {
+      type: 'bet:placed';
+      bet: LiveBetEntry;
+      stats?: RoundLobbyStats;
+    }
+  | {
+      type: 'bet:cancelled';
+      betId: string;
+      roundId: string;
+      stats?: RoundLobbyStats;
+    }
+  | {
+      type: 'bet:cashed_out';
+      bet: LiveBetEntry;
+      stats?: RoundLobbyStats;
+    }
+  | {
+      type: 'wallet:update';
+      wallet: WalletSummary;
+    }
+  | {
+      type: 'error';
+      code: string;
+      message: string;
+    };

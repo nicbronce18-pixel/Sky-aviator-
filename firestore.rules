@@ -1,0 +1,205 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidUserWallet(data, userId) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'balance', 'lockedBalance',
+        'totalDeposited', 'totalWithdrawn', 'kycTier', 'pinHash',
+        'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'uid', 'displayName', 'balance', 'lockedBalance',
+        'totalDeposited', 'totalWithdrawn', 'kycTier', 'pinHash',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.uid is string && data.uid == userId && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+      data.balance is number && data.balance >= 0 && data.balance <= 10000000 &&
+      data.lockedBalance is number && data.lockedBalance >= 0 && data.lockedBalance <= 10000000 &&
+      data.totalDeposited is number && data.totalDeposited >= 0 && data.totalDeposited <= 100000000 &&
+      data.totalWithdrawn is number && data.totalWithdrawn >= 0 && data.totalWithdrawn <= 100000000 &&
+      data.kycTier is string && data.kycTier in ['standard', 'verified'] &&
+      data.pinHash is string && data.pinHash.size() <= 128 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt']) &&
+      data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt']) &&
+      data.uid is string && data.uid == userId && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+      data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentMethod(data, userId) {
+      return data.keys().hasAll([
+        'userId', 'rail', 'label', 'destinationMasked',
+        'networkOrRouting', 'isVerified', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'userId', 'rail', 'label', 'destinationMasked',
+        'networkOrRouting', 'isVerified', 'createdAt'
+      ]) &&
+      data.userId is string && data.userId == userId && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+      data.rail is string && data.rail in ['bank_ach', 'crypto_usdc', 'card_direct', 'paypal'] &&
+      data.label is string && data.label.size() >= 2 && data.label.size() <= 64 &&
+      data.destinationMasked is string && data.destinationMasked.size() >= 4 && data.destinationMasked.size() <= 80 &&
+      data.networkOrRouting is string && data.networkOrRouting.size() >= 2 && data.networkOrRouting.size() <= 64 &&
+      data.isVerified is bool &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidWithdrawal(data, userId) {
+      return data.keys().hasAll([
+        'userId', 'methodId', 'rail', 'destinationMasked',
+        'amount', 'fee', 'netAmount', 'referenceCode',
+        'status', 'securityVerified', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'userId', 'methodId', 'rail', 'destinationMasked',
+        'amount', 'fee', 'netAmount', 'referenceCode',
+        'status', 'securityVerified', 'createdAt', 'updatedAt'
+      ]) &&
+      data.userId is string && data.userId == userId && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+      isValidId(data.methodId) &&
+      data.rail is string && data.rail in ['bank_ach', 'crypto_usdc', 'card_direct', 'paypal'] &&
+      data.destinationMasked is string && data.destinationMasked.size() >= 4 && data.destinationMasked.size() <= 80 &&
+      data.amount is number && data.amount >= 10 && data.amount <= 50000 &&
+      data.fee is number && data.fee >= 0 && data.fee <= 500 &&
+      data.netAmount is number && data.netAmount > 0 && data.netAmount <= data.amount &&
+      data.referenceCode is string && data.referenceCode.size() >= 9 && data.referenceCode.size() <= 32 &&
+      data.referenceCode.matches('^WD-[A-Z0-9]{6,12}$') &&
+      data.status is string && data.status in ['pending_review', 'processing', 'completed', 'cancelled'] &&
+      data.securityVerified is bool && data.securityVerified == true &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidBetRecord(data, userId) {
+      return data.keys().hasAll([
+        'userId', 'roundId', 'panelIndex', 'amount', 'autoCashout',
+        'cashoutMultiplier', 'payout', 'profit', 'status',
+        'serverSeedHash', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'userId', 'roundId', 'panelIndex', 'amount', 'autoCashout',
+        'cashoutMultiplier', 'payout', 'profit', 'status',
+        'serverSeedHash', 'createdAt'
+      ]) &&
+      data.userId is string && data.userId == userId && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+      isValidId(data.roundId) &&
+      data.panelIndex is int && data.panelIndex in [0, 1] &&
+      data.amount is number && data.amount >= 1 && data.amount <= 10000 &&
+      data.autoCashout is number && data.autoCashout >= 0 && data.autoCashout <= 10000 &&
+      data.cashoutMultiplier is number && data.cashoutMultiplier >= 0 && data.cashoutMultiplier <= 100000 &&
+      data.payout is number && data.payout >= 0 && data.payout <= 10000000 &&
+      data.profit is number && data.profit >= -10000 && data.profit <= 10000000 &&
+      data.status is string && data.status in ['won', 'lost'] &&
+      data.serverSeedHash is string && data.serverSeedHash.size() >= 16 && data.serverSeedHash.size() <= 128 &&
+      data.createdAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) && isOwner(userId) &&
+        isValidUserWallet(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isOwner(userId) &&
+        isValidUserWallet(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'lockedBalance', 'totalDeposited', 'totalWithdrawn', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['pinHash', 'kycTier', 'updatedAt'])
+        );
+      allow delete: if false;
+
+      match /private/{profileId} {
+        allow get: if isValidId(userId) && isValidId(profileId) && isOwner(userId);
+        allow list: if false;
+        allow create: if isValidId(userId) && isValidId(profileId) && isOwner(userId) &&
+          isValidPrivateProfile(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(profileId) && isOwner(userId) &&
+          isValidPrivateProfile(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /paymentMethods/{methodId} {
+        allow get: if isValidId(userId) && isValidId(methodId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(methodId) && isOwner(userId) &&
+          isValidPaymentMethod(incoming(), userId) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(methodId) && isOwner(userId);
+      }
+
+      match /withdrawals/{withdrawalId} {
+        allow get: if isValidId(userId) && isValidId(withdrawalId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(withdrawalId) && isOwner(userId) &&
+          isValidWithdrawal(incoming(), userId) &&
+          incoming().status in ['pending_review', 'processing'] &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId)/paymentMethods/$(incoming().methodId));
+        allow update: if isValidId(userId) && isValidId(withdrawalId) && isOwner(userId) &&
+          isValidWithdrawal(incoming(), userId) &&
+          existing().status in ['pending_review', 'processing'] &&
+          incoming().userId == existing().userId &&
+          incoming().methodId == existing().methodId &&
+          incoming().amount == existing().amount &&
+          incoming().fee == existing().fee &&
+          incoming().netAmount == existing().netAmount &&
+          incoming().referenceCode == existing().referenceCode &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /bets/{betId} {
+        allow get: if isValidId(userId) && isValidId(betId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(betId) && isOwner(userId) &&
+          isValidBetRecord(incoming(), userId) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+  }
+}

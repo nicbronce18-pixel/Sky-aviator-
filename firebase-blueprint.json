@@ -1,0 +1,286 @@
+{
+  "entities": {
+    "UserWallet": {
+      "title": "UserWallet",
+      "description": "Authenticated player wallet state and security configuration.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "balance": {
+          "type": "number"
+        },
+        "lockedBalance": {
+          "type": "number"
+        },
+        "totalDeposited": {
+          "type": "number"
+        },
+        "totalWithdrawn": {
+          "type": "number"
+        },
+        "kycTier": {
+          "type": "string",
+          "enum": ["standard", "verified"]
+        },
+        "pinHash": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "balance",
+        "lockedBalance",
+        "totalDeposited",
+        "totalWithdrawn",
+        "kycTier",
+        "pinHash",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Isolated PII record for the authenticated account owner.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "PaymentMethod": {
+      "title": "PaymentMethod",
+      "description": "Saved verified payout destination for secure withdrawals.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "rail": {
+          "type": "string",
+          "enum": ["bank_ach", "crypto_usdc", "card_direct", "paypal"]
+        },
+        "label": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "destinationMasked": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 80
+        },
+        "networkOrRouting": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "isVerified": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "rail",
+        "label",
+        "destinationMasked",
+        "networkOrRouting",
+        "isVerified",
+        "createdAt"
+      ]
+    },
+    "WithdrawalRequest": {
+      "title": "WithdrawalRequest",
+      "description": "Audited payout request with escrow status and fee breakdown.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "methodId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "rail": {
+          "type": "string",
+          "enum": ["bank_ach", "crypto_usdc", "card_direct", "paypal"]
+        },
+        "destinationMasked": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 80
+        },
+        "amount": {
+          "type": "number"
+        },
+        "fee": {
+          "type": "number"
+        },
+        "netAmount": {
+          "type": "number"
+        },
+        "referenceCode": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^WD-[A-Z0-9]{6,12}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending_review", "processing", "completed", "cancelled"]
+        },
+        "securityVerified": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "methodId",
+        "rail",
+        "destinationMasked",
+        "amount",
+        "fee",
+        "netAmount",
+        "referenceCode",
+        "status",
+        "securityVerified",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BetRecord": {
+      "title": "BetRecord",
+      "description": "Settled Aviator round wager linked to its provably-fair server seed hash.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roundId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "panelIndex": {
+          "type": "integer"
+        },
+        "amount": {
+          "type": "number"
+        },
+        "autoCashout": {
+          "type": "number"
+        },
+        "cashoutMultiplier": {
+          "type": "number"
+        },
+        "payout": {
+          "type": "number"
+        },
+        "profit": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["won", "lost"]
+        },
+        "serverSeedHash": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "roundId",
+        "panelIndex",
+        "amount",
+        "autoCashout",
+        "cashoutMultiplier",
+        "payout",
+        "profit",
+        "status",
+        "serverSeedHash",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserWallet" },
+      "description": "Primary wallet summary and withdrawal PIN hash owned by userId."
+    },
+    "/users/{userId}/private/{profileId}": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "Private PII record isolated from root profile."
+    },
+    "/users/{userId}/paymentMethods/{methodId}": {
+      "schema": { "$ref": "#/entities/PaymentMethod" },
+      "description": "Saved verified payout rails owned by userId."
+    },
+    "/users/{userId}/withdrawals/{withdrawalId}": {
+      "schema": { "$ref": "#/entities/WithdrawalRequest" },
+      "description": "Withdrawal escrow requests and audit history owned by userId."
+    },
+    "/users/{userId}/bets/{betId}": {
+      "schema": { "$ref": "#/entities/BetRecord" },
+      "description": "Settled Aviator bets owned by userId."
+    }
+  }
+}

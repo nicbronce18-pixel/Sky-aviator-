@@ -1,0 +1,6 @@
+{
+  "name": "AeroVault Aviator",
+  "description": "Real-time provably fair Aviator crash game with live multiplayer betting and secure multi-rail withdrawals.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
