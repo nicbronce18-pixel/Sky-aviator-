@@ -3,14 +3,23 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Building2,
+  Check,
+  CheckCircle2,
+  Clock,
   Coins,
   CreditCard,
+  Eye,
+  EyeOff,
+  Loader2,
   Lock,
   Plus,
+  ReceiptText,
   ShieldCheck,
+  Smartphone,
   Trash2,
   Wallet,
   X,
+  XCircle,
 } from 'lucide-react';
 import { formatCurrency } from '../shared/aviatorMath';
 import {
@@ -53,7 +62,16 @@ interface CashierModalProps {
   onSignIn: () => Promise<void>;
 }
 
-const RAIL_LIST: PayoutRail[] = ['bank_ach', 'crypto_usdc', 'card_direct', 'paypal'];
+const RAIL_LIST: PayoutRail[] = ['bank_ach', 'paypal', 'card_direct', 'crypto_usdc'];
+
+const DEPOSIT_SOURCES = [
+  { id: 'upi' as const, label: 'UPI Instant', sub: 'GPay · PhonePe · Paytm', eta: 'Instant', icon: Smartphone },
+  { id: 'imps' as const, label: 'Bank IMPS', sub: 'HDFC · SBI · ICICI · Axis', eta: '0–5 Mins', icon: Building2 },
+  { id: 'card' as const, label: 'Cards', sub: 'RuPay · Visa · MC', eta: 'Instant', icon: CreditCard },
+  { id: 'crypto' as const, label: 'USDC', sub: 'INR Equivalent', eta: '~2 Mins', icon: Coins },
+];
+
+const DEPOSIT_PRESETS = [100, 500, 1000, 2000, 5000];
 
 function getRailIcon(rail: PayoutRail) {
   switch (rail) {
@@ -64,8 +82,15 @@ function getRailIcon(rail: PayoutRail) {
     case 'card_direct':
       return CreditCard;
     case 'paypal':
-      return Wallet;
+      return Smartphone;
   }
+}
+
+function formatInrPlain(amount: number): string {
+  return `₹${amount.toLocaleString('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 }
 
 export const CashierModal: React.FC<CashierModalProps> = ({
@@ -95,15 +120,23 @@ export const CashierModal: React.FC<CashierModalProps> = ({
   const [newNetwork, setNewNetwork] = useState('');
 
   // Withdraw form fields
-  const [withdrawAmount, setWithdrawAmount] = useState('100');
+  const [withdrawAmount, setWithdrawAmount] = useState('500');
   const [withdrawPin, setWithdrawPin] = useState('');
+  const [showWithdrawPin, setShowWithdrawPin] = useState(false);
 
   // Deposit form fields
-  const [depositAmount, setDepositAmount] = useState('100');
-  const [depositSource, setDepositSource] = useState<'card' | 'usdc' | 'wire'>('card');
+  const [depositAmount, setDepositAmount] = useState('500');
+  const [depositSource, setDepositSource] = useState<'upi' | 'imps' | 'card' | 'crypto'>('upi');
+  const [depositReceipt, setDepositReceipt] = useState<{
+    amount: number;
+    method: string;
+    ref: string;
+    time: string;
+  } | null>(null);
 
   // Security PIN management
   const [newPinInput, setNewPinInput] = useState('');
+  const [showNewPin, setShowNewPin] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
@@ -112,6 +145,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
     if (open) {
       setTab(initialTab);
       setFeedback(null);
+      setDepositReceipt(null);
     }
   }, [open, initialTab]);
 
@@ -141,14 +175,18 @@ export const CashierModal: React.FC<CashierModalProps> = ({
 
   const railCfg = WITHDRAWAL_RAILS[selectedRail];
   const parsedWithdrawAmount = Number.parseFloat(withdrawAmount) || 0;
+  const parsedDepositAmount = Number.parseFloat(depositAmount) || 0;
+  const depositCheck = validateDepositAmount(parsedDepositAmount);
   const quote = calculateWithdrawalQuote(selectedRail, parsedWithdrawAmount, wallet.balance);
+  const activeDepositSource =
+    DEPOSIT_SOURCES.find((s) => s.id === depositSource) ?? DEPOSIT_SOURCES[0];
 
   const handleSaveMethod = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
     const labelClean = newLabel.trim();
     if (labelClean.length < 2) {
-      setFeedback({ kind: 'error', text: 'Enter a nickname (at least 2 characters) for this payout method.' });
+      setFeedback({ kind: 'error', text: 'Enter a nickname (at least 2 characters) for this payout account.' });
       return;
     }
     const destCheck = validateWithdrawalDestination(selectedRail, newDestination, newNetwork);
@@ -170,7 +208,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
       setNewLabel('');
       setNewDestination('');
       setNewNetwork('');
-      setFeedback({ kind: 'success', text: `Saved verified destination: ${created.destinationMasked}` });
+      setFeedback({ kind: 'success', text: `Saved verified account: ${created.destinationMasked}` });
     } catch (err) {
       setFeedback({ kind: 'error', text: err instanceof Error ? err.message : 'Failed to save destination.' });
     } finally {
@@ -205,7 +243,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
       setWithdrawPin('');
       setFeedback({
         kind: 'success',
-        text: `Withdrawal ${wd.referenceCode} submitted for ${formatCurrency(wd.netAmount)} net payout via ${railCfg.shortName}.`,
+        text: `Withdrawal ${wd.referenceCode} submitted · ${formatCurrency(wd.netAmount)} net payout via ${railCfg.shortName}.`,
       });
     } catch (err) {
       setFeedback({ kind: 'error', text: err instanceof Error ? err.message : 'Withdrawal rejected.' });
@@ -217,19 +255,27 @@ export const CashierModal: React.FC<CashierModalProps> = ({
   const handleDepositSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
-    const amount = Number.parseFloat(depositAmount) || 0;
-    const check = validateDepositAmount(amount);
-    if (!check.valid) {
-      setFeedback({ kind: 'error', text: check.error || 'Invalid deposit amount.' });
+    if (!depositCheck.valid) {
+      setFeedback({ kind: 'error', text: depositCheck.error || 'Invalid deposit amount.' });
       return;
     }
 
     setBusy(true);
     try {
-      await onDeposit(check.amount);
+      await onDeposit(depositCheck.amount);
+      const refCode = `DP-${Date.now().toString(36).toUpperCase().slice(-6)}${Math.random()
+        .toString(36)
+        .toUpperCase()
+        .slice(2, 4)}`;
+      setDepositReceipt({
+        amount: depositCheck.amount,
+        method: activeDepositSource.label,
+        ref: refCode,
+        time: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
+      });
       setFeedback({
         kind: 'success',
-        text: `Credited ${formatCurrency(check.amount)} to your playable wallet.`,
+        text: `Credited ${formatCurrency(depositCheck.amount)} to your playable wallet.`,
       });
     } catch (err) {
       setFeedback({ kind: 'error', text: err instanceof Error ? err.message : 'Deposit failed.' });
@@ -263,512 +309,766 @@ export const CashierModal: React.FC<CashierModalProps> = ({
       aria-modal="true"
       aria-labelledby="cashier-modal-title"
       data-testid="cashier-modal"
-      className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3 sm:p-5"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-[2px] flex items-center justify-center p-2.5 sm:p-5"
     >
-      <div className="bg-[#131B29] border border-slate-700/80 rounded-xl max-w-2xl w-full overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
-        {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <ShieldCheck className="w-5 h-5 text-emerald-400" />
-            <h2 id="cashier-modal-title" className="font-display text-lg font-bold text-white">
-              Secure Cashier &amp; Withdrawals
-            </h2>
+      <div className="bg-[#0C131A] border border-[#1E2C3A] rounded-2xl max-w-xl w-full overflow-hidden shadow-[0_24px_80px_rgba(0,0,0,0.75)] flex flex-col max-h-[92vh] text-zinc-100">
+        {/* Premium Top Header */}
+        <div className="flex items-center justify-between px-4 sm:px-6 py-4 bg-[#0F1720] border-b border-[#1A2633]">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-[#1EE082]/12 border border-[#1EE082]/25 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-5 h-5 text-[#1EE082]" />
+            </div>
+            <div>
+              <h2 id="cashier-modal-title" className="font-display text-base sm:text-lg font-bold text-white leading-tight">
+                AeroVault Cashier
+              </h2>
+              <p className="text-[11px] text-[#7F95AA] leading-tight mt-0.5">
+                Encrypted INR deposits &amp; instant payouts
+              </p>
+            </div>
           </div>
           <button
             type="button"
             aria-label="Close cashier"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+            className="w-8 h-8 rounded-full bg-[#16222E] hover:bg-[#1F2F3F] text-[#94A9BD] hover:text-white flex items-center justify-center transition-colors"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Balance & Sync Strip */}
-        <div className="px-5 py-3.5 bg-[#0E1420] border-b border-slate-800 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-6">
-            <div>
-              <div className="text-[11px] font-medium text-slate-400">Available Balance</div>
-              <div
-                data-testid="cashier-available-balance"
-                className="font-mono-tabular text-lg font-bold text-white"
-              >
-                {formatCurrency(wallet.balance)}
+        {/* Scrollable Content */}
+        <div className="overflow-y-auto flex-1">
+          {/* Elevated Wallet Summary Vault */}
+          <div className="px-4 sm:px-6 pt-3.5">
+            <div className="bg-gradient-to-br from-[#13222E] via-[#0F1B25] to-[#0C151D] border border-[#203343] rounded-2xl p-3.5 sm:p-5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#849BB1]">
+                    <Wallet className="w-3.5 h-3.5 text-[#1EE082] shrink-0" />
+                    <span>Available Balance</span>
+                  </div>
+                  <div
+                    data-testid="cashier-available-balance"
+                    className="font-mono-tabular text-2xl sm:text-3xl font-extrabold text-white mt-0.5 tracking-tight"
+                  >
+                    {formatInrPlain(wallet.balance)}
+                  </div>
+                </div>
+
+                {!isSignedIn && (
+                  <button
+                    type="button"
+                    onClick={() => void onSignIn()}
+                    className="px-2.5 sm:px-3 py-1.5 text-[11px] font-bold bg-[#182736] hover:bg-[#213548] text-[#D7E4F0] border border-[#283E52] rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  >
+                    Sync Google
+                  </button>
+                )}
               </div>
-            </div>
-            <div>
-              <div className="text-[11px] font-medium text-slate-400">In Withdrawal Escrow</div>
-              <div className="font-mono-tabular text-sm font-semibold text-amber-400">
-                {formatCurrency(wallet.lockedBalance)}
-              </div>
-            </div>
-            <div className="hidden sm:block">
-              <div className="text-[11px] font-medium text-slate-400">Total Withdrawn</div>
-              <div className="font-mono-tabular text-sm font-semibold text-emerald-400">
-                {formatCurrency(wallet.totalWithdrawn)}
+
+              <div className="grid grid-cols-2 gap-3 mt-3 pt-3 border-t border-[#1D2E3C]">
+                <div>
+                  <div className="text-[11px] text-[#7D93A8]">In Escrow</div>
+                  <div className="font-mono-tabular text-sm font-bold text-amber-300 mt-0.5">
+                    {formatInrPlain(wallet.lockedBalance)}
+                  </div>
+                </div>
+                <div className="pl-3 border-l border-[#1D2E3C]">
+                  <div className="text-[11px] text-[#7D93A8]">Total Withdrawn</div>
+                  <div className="font-mono-tabular text-sm font-bold text-[#1EE082] mt-0.5">
+                    {formatInrPlain(wallet.totalWithdrawn)}
+                  </div>
+                </div>
               </div>
             </div>
           </div>
 
-          {!isSignedIn && (
-            <button
-              type="button"
-              onClick={() => void onSignIn()}
-              className="px-3 py-1.5 text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 rounded-lg transition-colors whitespace-nowrap"
-            >
-              Sign In to Sync Cloud Wallet
-            </button>
-          )}
-        </div>
-
-        {/* Tabs */}
-        <div className="px-3 sm:px-5 pt-3 border-b border-slate-800 grid grid-cols-3 gap-1">
-          <button
-            type="button"
-            onClick={() => {
-              setTab('withdraw');
-              setFeedback(null);
-            }}
-            className={`px-2 sm:px-4 py-2 text-[11px] sm:text-xs font-semibold border-b-2 transition-colors whitespace-nowrap text-center ${
-              tab === 'withdraw'
-                ? 'border-emerald-400 text-white'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            Withdraw Funds
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTab('deposit');
-              setFeedback(null);
-            }}
-            className={`px-2 sm:px-4 py-2 text-[11px] sm:text-xs font-semibold border-b-2 transition-colors whitespace-nowrap text-center ${
-              tab === 'deposit'
-                ? 'border-emerald-400 text-white'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            Instant Deposit
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTab('history');
-              setFeedback(null);
-            }}
-            className={`px-2 sm:px-4 py-2 text-[11px] sm:text-xs font-semibold border-b-2 transition-colors whitespace-nowrap text-center ${
-              tab === 'history'
-                ? 'border-emerald-400 text-white'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            Ledger ({withdrawals.length})
-          </button>
-        </div>
-
-        {/* Body */}
-        <div className="p-5 overflow-y-auto space-y-4">
-          {feedback && (
-            <div
-              role="status"
-              data-testid="cashier-feedback"
-              className={`px-3.5 py-2.5 rounded-lg border text-xs font-medium ${
-                feedback.kind === 'error'
-                  ? 'bg-rose-500/10 border-rose-500/40 text-rose-300'
-                  : 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300'
-              }`}
-            >
-              {feedback.text}
+          {/* Modern Segmented Tabs */}
+          <div className="px-4 sm:px-6 pt-4">
+            <div className="grid grid-cols-3 gap-1 p-1 bg-[#080E13] border border-[#1A2734] rounded-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  setTab('deposit');
+                  setFeedback(null);
+                  setDepositReceipt(null);
+                }}
+                className={`py-2 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
+                  tab === 'deposit'
+                    ? 'bg-[#1EE082] text-[#04170E] shadow-sm'
+                    : 'text-[#899EB3] hover:text-white'
+                }`}
+              >
+                <ArrowDownLeft className="w-3.5 h-3.5" />
+                <span>Deposit</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTab('withdraw');
+                  setFeedback(null);
+                }}
+                className={`py-2 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
+                  tab === 'withdraw'
+                    ? 'bg-[#1B2C3C] text-white shadow-sm'
+                    : 'text-[#899EB3] hover:text-white'
+                }`}
+              >
+                <ArrowUpRight className="w-3.5 h-3.5" />
+                <span>Withdraw</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTab('history');
+                  setFeedback(null);
+                }}
+                className={`py-2 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
+                  tab === 'history'
+                    ? 'bg-[#1B2C3C] text-white shadow-sm'
+                    : 'text-[#899EB3] hover:text-white'
+                }`}
+              >
+                <ReceiptText className="w-3.5 h-3.5" />
+                <span>History ({withdrawals.length})</span>
+              </button>
             </div>
-          )}
+          </div>
 
-          {tab === 'withdraw' && (
-            <div className="space-y-4">
-              {/* Rail Selector */}
-              <div className="space-y-2">
-                <div className="text-xs font-semibold text-slate-300">1. Select Payout Rail</div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {RAIL_LIST.map((railId) => {
-                    const cfg = WITHDRAWAL_RAILS[railId];
-                    const Icon = getRailIcon(railId);
-                    const active = selectedRail === railId;
-                    return (
-                      <button
-                        key={railId}
-                        type="button"
-                        data-testid={`rail-${railId}`}
-                        onClick={() => {
-                          setSelectedRail(railId);
-                          setShowAddMethod(false);
-                          setFeedback(null);
-                        }}
-                        className={`p-3 rounded-lg border text-left transition-colors ${
-                          active
-                            ? 'bg-[#1D283A] border-emerald-500/70 text-white'
-                            : 'bg-[#0E1420] border-slate-800 text-slate-300 hover:border-slate-700'
-                        }`}
-                      >
-                        <Icon className={`w-4 h-4 mb-1.5 ${active ? 'text-emerald-400' : 'text-slate-400'}`} />
-                        <div className="text-xs font-semibold leading-tight">{cfg.shortName}</div>
-                        <div className="text-[11px] text-slate-400 mt-0.5">{cfg.eta}</div>
-                      </button>
-                    );
-                  })}
-                </div>
-                <p className="text-[11px] text-slate-400">
-                  {railCfg.feeLabel} · Min ₹{railCfg.minAmount} · {railCfg.securityNote}
-                </p>
+          {/* Active Tab Body */}
+          <div className="px-4 sm:px-6 py-4 space-y-4">
+            {feedback && (
+              <div
+                role="status"
+                data-testid="cashier-feedback"
+                className={`px-3.5 py-2.5 rounded-xl border text-xs font-semibold flex items-start gap-2 ${
+                  feedback.kind === 'error'
+                    ? 'bg-rose-500/10 border-rose-500/35 text-rose-300'
+                    : 'bg-[#1EE082]/10 border-[#1EE082]/35 text-[#86F5BF]'
+                }`}
+              >
+                {feedback.kind === 'error' ? (
+                  <XCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#1EE082]" />
+                )}
+                <span>{feedback.text}</span>
               </div>
+            )}
 
-              {/* Saved Destinations */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-300">
-                    2. Verified Destination ({railCfg.shortName})
-                  </span>
+            {/* ===================== DEPOSIT TAB ===================== */}
+            {tab === 'deposit' && (
+              depositReceipt ? (
+                <div className="bg-[#101B24] border border-[#1EE082]/30 rounded-2xl p-5 text-center space-y-4">
+                  <div className="w-12 h-12 rounded-full bg-[#1EE082]/15 border border-[#1EE082]/35 mx-auto flex items-center justify-center">
+                    <CheckCircle2 className="w-7 h-7 text-[#1EE082]" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-semibold uppercase tracking-wider text-[#1EE082]">
+                      Deposit Confirmed
+                    </div>
+                    <div className="font-mono-tabular text-3xl font-extrabold text-white mt-1">
+                      +{formatInrPlain(depositReceipt.amount)}
+                    </div>
+                    <p className="text-xs text-[#879DB2] mt-1">
+                      Added to your live playable balance
+                    </p>
+                  </div>
+
+                  <div className="bg-[#0B1219] border border-[#1C2A37] rounded-xl p-3.5 text-xs space-y-2 text-left">
+                    <div className="flex justify-between">
+                      <span className="text-[#7E95AB]">Reference ID</span>
+                      <span className="font-mono-tabular font-bold text-white">{depositReceipt.ref}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#7E95AB]">Method</span>
+                      <span className="font-semibold text-zinc-200">{depositReceipt.method}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#7E95AB]">Fee</span>
+                      <span className="font-semibold text-[#1EE082]">₹0.00 (Free)</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#7E95AB]">Processed At</span>
+                      <span className="font-mono-tabular text-zinc-200">{depositReceipt.time}</span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDepositReceipt(null);
+                        setFeedback(null);
+                      }}
+                      className="py-2.5 rounded-xl bg-[#182633] hover:bg-[#223445] text-white text-xs font-bold border border-[#253849]"
+                    >
+                      Deposit Again
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className="py-2.5 rounded-xl bg-[#1EE082] hover:bg-[#17CC74] text-[#051810] text-xs font-bold"
+                    >
+                      Play Aviator
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <form onSubmit={handleDepositSubmit} className="space-y-4">
+                  {/* Payment Method Grid */}
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold text-[#B4C4D4]">Choose Payment Method</div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {DEPOSIT_SOURCES.map((src) => {
+                        const Icon = src.icon;
+                        const active = depositSource === src.id;
+                        return (
+                          <button
+                            key={src.id}
+                            type="button"
+                            onClick={() => setDepositSource(src.id)}
+                            className={`relative p-3 rounded-xl border text-left transition-all ${
+                              active
+                                ? 'bg-[#13242F] border-[#1EE082]/70 shadow-[0_0_0_1px_rgba(30,224,130,0.2)]'
+                                : 'bg-[#0F1720] border-[#1D2B38] hover:border-[#2C4052]'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div
+                                className={`w-8 h-8 rounded-lg flex items-center justify-center ${
+                                  active ? 'bg-[#1EE082]/15 text-[#1EE082]' : 'bg-[#16222E] text-[#8DA2B6]'
+                                }`}
+                              >
+                                <Icon className="w-4 h-4" />
+                              </div>
+                              {active && (
+                                <span className="w-4 h-4 rounded-full bg-[#1EE082] text-[#04170E] flex items-center justify-center">
+                                  <Check className="w-3 h-3 stroke-[3]" />
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs font-bold text-white mt-2">{src.label}</div>
+                            <div className="text-[11px] text-[#7E95AB] truncate">{src.sub}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Hero Amount Box */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label htmlFor="deposit-amount-input" className="text-xs font-semibold text-[#B4C4D4]">
+                        Enter Deposit Amount
+                      </label>
+                      <span className="text-[11px] text-[#7E95AB]">Min ₹10 · Max ₹25,000</span>
+                    </div>
+                    <div className="flex items-center bg-[#090F15] border border-[#223242] focus-within:border-[#1EE082] rounded-xl px-4 py-3 gap-2 transition-colors">
+                      <span className="text-2xl font-extrabold text-[#1EE082] select-none">₹</span>
+                      <input
+                        id="deposit-amount-input"
+                        type="number"
+                        step="1"
+                        min="10"
+                        max="25000"
+                        value={depositAmount}
+                        onChange={(e) => setDepositAmount(e.target.value)}
+                        className="w-full min-w-0 bg-transparent text-2xl sm:text-3xl font-extrabold font-mono-tabular text-white focus:outline-none"
+                      />
+                      <span className="text-xs font-bold text-[#7D93A8] shrink-0">INR</span>
+                    </div>
+
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {DEPOSIT_PRESETS.map((val) => {
+                        const selected = parsedDepositAmount === val;
+                        return (
+                          <button
+                            key={val}
+                            type="button"
+                            onClick={() => setDepositAmount(String(val))}
+                            className={`py-2 rounded-lg text-xs font-mono-tabular font-bold border transition-colors ${
+                              selected
+                                ? 'bg-[#1EE082]/15 border-[#1EE082]/60 text-[#1EE082]'
+                                : 'bg-[#0F1720] hover:bg-[#172430] border-[#1D2B38] text-[#B8C7D6]'
+                            }`}
+                          >
+                            ₹{val.toLocaleString('en-IN')}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Clean Receipt Summary */}
+                  <div className="bg-[#0F1720] border border-[#1C2A37] rounded-xl p-3.5 space-y-2 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-[#7E95AB]">Payment Method</span>
+                      <span className="font-semibold text-zinc-200">{activeDepositSource.label}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#7E95AB]">Processing Time</span>
+                      <span className="font-semibold text-zinc-200">{activeDepositSource.eta}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#7E95AB]">Platform Fee</span>
+                      <span className="font-bold text-[#1EE082]">₹0.00 (Free)</span>
+                    </div>
+                    <div className="pt-2 border-t border-[#1D2C3A] flex justify-between items-center">
+                      <span className="font-semibold text-white">Total Wallet Credit</span>
+                      <span className="font-mono-tabular text-base font-extrabold text-[#1EE082]">
+                        {depositCheck.valid ? formatInrPlain(depositCheck.amount) : '₹0.00'}
+                      </span>
+                    </div>
+                  </div>
+
                   <button
-                    type="button"
-                    onClick={() => setShowAddMethod((v) => !v)}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400 hover:text-emerald-300"
+                    type="submit"
+                    data-testid="submit-deposit-btn"
+                    disabled={busy || !depositCheck.valid}
+                    className="w-full py-3.5 px-4 bg-[#1EE082] hover:bg-[#17CC74] active:scale-[0.99] text-[#051810] font-display font-extrabold text-sm rounded-xl transition-all disabled:opacity-45 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2 shadow-lg shadow-[#1EE082]/15"
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    {showAddMethod ? 'Cancel New Method' : 'Add Destination'}
+                    {busy ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <ArrowDownLeft className="w-4 h-4 stroke-[2.5]" />
+                    )}
+                    <span>
+                      {depositCheck.valid
+                        ? `Deposit ${formatInrPlain(depositCheck.amount)} Now`
+                        : 'Enter Valid Amount'}
+                    </span>
                   </button>
+                </form>
+              )
+            )}
+
+            {/* ===================== WITHDRAW TAB ===================== */}
+            {tab === 'withdraw' && (
+              <div className="space-y-4">
+                {/* Payout Rail Cards */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[#B4C4D4]">Select Payout Method</span>
+                    <span className="text-[11px] text-[#7E95AB]">{railCfg.eta}</span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {RAIL_LIST.map((railId) => {
+                      const cfg = WITHDRAWAL_RAILS[railId];
+                      const Icon = getRailIcon(railId);
+                      const active = selectedRail === railId;
+                      return (
+                        <button
+                          key={railId}
+                          type="button"
+                          data-testid={`rail-${railId}`}
+                          onClick={() => {
+                            setSelectedRail(railId);
+                            setShowAddMethod(false);
+                            setFeedback(null);
+                          }}
+                          className={`p-2.5 rounded-xl border text-left transition-all ${
+                            active
+                              ? 'bg-[#13242F] border-[#1EE082]/70 text-white'
+                              : 'bg-[#0F1720] border-[#1D2B38] text-[#9FB2C5] hover:border-[#2C4052]'
+                          }`}
+                        >
+                          <Icon className={`w-4 h-4 mb-1.5 ${active ? 'text-[#1EE082]' : 'text-[#849BB1]'}`} />
+                          <div className="text-xs font-bold leading-tight">{cfg.shortName}</div>
+                          <div className="text-[10px] text-[#7E95AB] mt-0.5 truncate">
+                            Min ₹{cfg.minAmount}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
-                {showAddMethod ? (
-                  <form
-                    onSubmit={handleSaveMethod}
-                    className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3.5 space-y-3"
-                  >
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-400 mb-1">
-                          Method Nickname
-                        </label>
-                        <input
-                          type="text"
-                          value={newLabel}
-                          onChange={(e) => setNewLabel(e.target.value)}
-                          placeholder="e.g. Main Vault Account"
-                          className="w-full bg-[#131B29] border border-slate-700 rounded-md px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-400 mb-1">
-                          {railCfg.networkLabel}
-                        </label>
-                        <input
-                          type="text"
-                          value={newNetwork}
-                          onChange={(e) => setNewNetwork(e.target.value)}
-                          placeholder={railCfg.networkPlaceholder}
-                          className="w-full bg-[#131B29] border border-slate-700 rounded-md px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
-                        />
-                      </div>
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-400 mb-1">
-                        {railCfg.destinationLabel}
-                      </label>
-                      <input
-                        type="text"
-                        value={newDestination}
-                        onChange={(e) => setNewDestination(e.target.value)}
-                        placeholder={railCfg.destinationPlaceholder}
-                        className="w-full bg-[#131B29] border border-slate-700 rounded-md px-3 py-2 text-xs font-mono-tabular text-white focus:outline-none focus:border-emerald-500"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={busy}
-                      className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold rounded-md transition-colors disabled:opacity-50"
-                    >
-                      Save Verified Destination
-                    </button>
-                  </form>
-                ) : railMethods.length === 0 ? (
-                  <div className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3.5 flex items-center justify-between gap-3">
-                    <span className="text-xs text-slate-400">
-                      No saved {railCfg.shortName} destination yet.
+                {/* Verified Destination Accounts */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[#B4C4D4]">
+                      Payout Account ({railCfg.shortName})
                     </span>
                     <button
                       type="button"
-                      onClick={() => setShowAddMethod(true)}
-                      className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold rounded-md"
+                      onClick={() => setShowAddMethod((v) => !v)}
+                      className="inline-flex items-center gap-1 text-xs font-bold text-[#1EE082] hover:text-[#4DF0A0]"
                     >
-                      Add {railCfg.shortName}
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{showAddMethod ? 'Cancel' : 'Add Account'}</span>
                     </button>
                   </div>
-                ) : (
-                  <div className="space-y-1.5">
-                    {railMethods.map((m) => (
-                      <div
-                        key={m.id}
-                        className={`flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg border transition-colors ${
-                          selectedMethodId === m.id
-                            ? 'bg-[#1A2436] border-emerald-500/60'
-                            : 'bg-[#0B0F17] border-slate-800'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setSelectedMethodId(m.id)}
-                          className="flex-1 text-left"
-                        >
-                          <div className="text-xs font-semibold text-white">{m.label}</div>
-                          <div className="text-[11px] font-mono-tabular text-slate-400">
-                            {m.destinationMasked} · {m.networkOrRouting}
-                          </div>
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Remove ${m.label}`}
-                          onClick={() => void onDeletePaymentMethod(m.id)}
-                          className="p-1.5 text-slate-500 hover:text-rose-400 transition-colors"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+
+                  {showAddMethod ? (
+                    <form
+                      onSubmit={handleSaveMethod}
+                      className="bg-[#090F15] border border-[#203040] rounded-xl p-3.5 space-y-3"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-medium text-[#8DA2B6] mb-1">
+                            Account Nickname
+                          </label>
+                          <input
+                            type="text"
+                            value={newLabel}
+                            onChange={(e) => setNewLabel(e.target.value)}
+                            placeholder="e.g. HDFC Savings"
+                            className="w-full bg-[#101922] border border-[#243647] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#1EE082]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-[#8DA2B6] mb-1">
+                            {railCfg.networkLabel}
+                          </label>
+                          <input
+                            type="text"
+                            value={newNetwork}
+                            onChange={(e) => setNewNetwork(e.target.value)}
+                            placeholder={railCfg.networkPlaceholder}
+                            className="w-full bg-[#101922] border border-[#243647] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#1EE082]"
+                          />
+                        </div>
                       </div>
-                    ))}
+                      <div>
+                        <label className="block text-[11px] font-medium text-[#8DA2B6] mb-1">
+                          {railCfg.destinationLabel}
+                        </label>
+                        <input
+                          type="text"
+                          value={newDestination}
+                          onChange={(e) => setNewDestination(e.target.value)}
+                          placeholder={railCfg.destinationPlaceholder}
+                          className="w-full bg-[#101922] border border-[#243647] rounded-lg px-3 py-2 text-xs font-mono-tabular text-white focus:outline-none focus:border-[#1EE082]"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="w-full sm:w-auto px-4 py-2 bg-[#1EE082] hover:bg-[#17CC74] text-[#051810] text-xs font-extrabold rounded-lg transition-colors disabled:opacity-50"
+                      >
+                        Save Payout Account
+                      </button>
+                    </form>
+                  ) : railMethods.length === 0 ? (
+                    <div className="bg-[#0F1720] border border-dashed border-[#283B4E] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="text-xs font-semibold text-zinc-200">
+                          No {railCfg.shortName} account saved yet
+                        </div>
+                        <div className="text-[11px] text-[#7E95AB] mt-0.5">{railCfg.feeLabel}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowAddMethod(true)}
+                        className="px-3.5 py-2 bg-[#182838] hover:bg-[#22374C] text-white text-xs font-bold rounded-lg border border-[#2A4054]"
+                      >
+                        + Add {railCfg.shortName}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {railMethods.map((m) => {
+                        const selected = selectedMethodId === m.id;
+                        return (
+                          <div
+                            key={m.id}
+                            className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border transition-all ${
+                              selected
+                                ? 'bg-[#13242F] border-[#1EE082]/65'
+                                : 'bg-[#0F1720] border-[#1D2B38] hover:border-[#2C4052]'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setSelectedMethodId(m.id)}
+                              className="flex-1 flex items-center gap-3 text-left min-w-0"
+                            >
+                              <span
+                                className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                                  selected
+                                    ? 'bg-[#1EE082] border-[#1EE082] text-[#051810]'
+                                    : 'border-[#3A4F63]'
+                                }`}
+                              >
+                                {selected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-white truncate">{m.label}</div>
+                                <div className="text-[11px] font-mono-tabular text-[#849BB1] truncate">
+                                  {m.destinationMasked} · {m.networkOrRouting}
+                                </div>
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Remove ${m.label}`}
+                              onClick={() => void onDeletePaymentMethod(m.id)}
+                              className="p-1.5 text-[#6A8096] hover:text-rose-400 transition-colors shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Amount + PIN + Summary Form */}
+                <form onSubmit={handleWithdrawSubmit} className="space-y-3.5 pt-2 border-t border-[#1B2834]">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="withdraw-amount-input" className="text-xs font-semibold text-[#B4C4D4]">
+                        Withdrawal Amount
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        {[
+                          { label: '25%', mult: 0.25 },
+                          { label: '50%', mult: 0.5 },
+                          { label: 'Max', mult: 1 },
+                        ].map((pct) => (
+                          <button
+                            key={pct.label}
+                            type="button"
+                            onClick={() =>
+                              setWithdrawAmount(
+                                String(Math.max(0, Math.floor(wallet.balance * pct.mult)))
+                              )
+                            }
+                            className="px-2 py-0.5 rounded bg-[#15222E] hover:bg-[#1E3142] text-[10px] font-bold text-[#1EE082] border border-[#233748]"
+                          >
+                            {pct.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex items-center bg-[#090F15] border border-[#223242] focus-within:border-[#1EE082] rounded-xl px-4 py-2.5 gap-2 transition-colors">
+                      <span className="text-xl font-extrabold text-[#1EE082] select-none">₹</span>
+                      <input
+                        id="withdraw-amount-input"
+                        type="number"
+                        step="0.01"
+                        min={railCfg.minAmount}
+                        max={railCfg.maxAmount}
+                        value={withdrawAmount}
+                        onChange={(e) => setWithdrawAmount(e.target.value)}
+                        className="w-full min-w-0 bg-transparent text-2xl font-extrabold font-mono-tabular text-white focus:outline-none"
+                      />
+                      <span className="text-xs font-bold text-[#7D93A8]">INR</span>
+                    </div>
+                  </div>
+
+                  {/* Security PIN Input */}
+                  <div>
+                    <label
+                      htmlFor="withdraw-pin-input"
+                      className="flex items-center gap-1.5 text-xs font-semibold text-[#B4C4D4] mb-1.5"
+                    >
+                      <Lock className="w-3.5 h-3.5 text-amber-400" />
+                      <span>{wallet.hasPin ? 'Security PIN (4–6 Digits)' : 'Create 4–6 Digit Security PIN'}</span>
+                    </label>
+                    <div className="flex items-center bg-[#090F15] border border-[#223242] focus-within:border-[#1EE082] rounded-xl px-3.5 py-2.5 gap-2">
+                      <input
+                        id="withdraw-pin-input"
+                        type={showWithdrawPin ? 'text' : 'password'}
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={withdrawPin}
+                        onChange={(e) => setWithdrawPin(e.target.value.replace(/\D/g, ''))}
+                        placeholder={wallet.hasPin ? 'Enter PIN to authorize' : 'Set a 4–6 digit PIN'}
+                        className="w-full min-w-0 bg-transparent text-sm font-mono-tabular tracking-[0.22em] text-white placeholder:tracking-normal focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        aria-label={showWithdrawPin ? 'Hide PIN' : 'Show PIN'}
+                        onClick={() => setShowWithdrawPin((v) => !v)}
+                        className="text-[#7D93A8] hover:text-white"
+                      >
+                        {showWithdrawPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Live Fee & Net Breakdown */}
+                  <div className="bg-[#0F1720] border border-[#1C2A37] rounded-xl p-3.5 space-y-2 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-[#7E95AB]">Requested Amount</span>
+                      <span className="font-mono-tabular text-zinc-200">{formatInrPlain(quote.amount)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#7E95AB]">Processing Fee</span>
+                      <span className={`font-mono-tabular font-semibold ${quote.fee === 0 ? 'text-[#1EE082]' : 'text-zinc-200'}`}>
+                        {quote.fee === 0 ? '₹0.00 (Free)' : formatInrPlain(quote.fee)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#7E95AB]">Estimated Arrival</span>
+                      <span className="text-zinc-200">{railCfg.eta}</span>
+                    </div>
+                    <div className="pt-2 border-t border-[#1D2C3A] flex justify-between items-center">
+                      <span className="font-semibold text-white">You Receive</span>
+                      <span className="font-mono-tabular text-base font-extrabold text-[#1EE082]">
+                        {formatInrPlain(quote.netAmount)}
+                      </span>
+                    </div>
+                    {!quote.valid && quote.error && (
+                      <div className="text-[11px] font-semibold text-rose-400 pt-1">{quote.error}</div>
+                    )}
+                  </div>
+
+                  <button
+                    type="submit"
+                    data-testid="submit-withdrawal-btn"
+                    disabled={busy || !selectedMethodId || !quote.valid}
+                    className="w-full py-3.5 px-4 bg-[#1EE082] hover:bg-[#17CC74] active:scale-[0.99] text-[#051810] font-display font-extrabold text-sm rounded-xl transition-all disabled:opacity-45 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2 shadow-lg shadow-[#1EE082]/15"
+                  >
+                    {busy ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <ArrowUpRight className="w-4 h-4 stroke-[2.5]" />
+                    )}
+                    <span>
+                      {quote.valid
+                        ? `Withdraw ${formatInrPlain(quote.netAmount)} Now`
+                        : 'Confirm Secure Withdrawal'}
+                    </span>
+                  </button>
+                </form>
+              </div>
+            )}
+
+            {/* ===================== HISTORY / LEDGER TAB ===================== */}
+            {tab === 'history' && (
+              <div className="space-y-4">
+                {/* Security PIN Card */}
+                <form
+                  onSubmit={handlePinSave}
+                  className="bg-[#0F1720] border border-[#1C2A37] rounded-xl p-4 flex flex-wrap items-end justify-between gap-3"
+                >
+                  <div className="flex-1 min-w-[200px]">
+                    <label
+                      htmlFor="update-pin-input"
+                      className="flex items-center gap-1.5 text-xs font-semibold text-[#B4C4D4] mb-1.5"
+                    >
+                      <Lock className="w-3.5 h-3.5 text-amber-400" />
+                      <span>{wallet.hasPin ? 'Update Withdrawal PIN' : 'Set Withdrawal PIN (4–6 Digits)'}</span>
+                    </label>
+                    <div className="flex items-center bg-[#090F15] border border-[#223242] focus-within:border-[#1EE082] rounded-lg px-3 py-2 gap-2">
+                      <input
+                        id="update-pin-input"
+                        type={showNewPin ? 'text' : 'password'}
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={newPinInput}
+                        onChange={(e) => setNewPinInput(e.target.value.replace(/\D/g, ''))}
+                        placeholder="Enter 4–6 digits"
+                        className="w-full min-w-0 bg-transparent text-xs font-mono-tabular tracking-[0.2em] text-white placeholder:tracking-normal focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        aria-label={showNewPin ? 'Hide new PIN' : 'Show new PIN'}
+                        onClick={() => setShowNewPin((v) => !v)}
+                        className="text-[#7D93A8] hover:text-white"
+                      >
+                        {showNewPin ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="px-4 py-2 bg-[#1EE082] hover:bg-[#17CC74] text-[#051810] text-xs font-extrabold rounded-lg transition-colors"
+                  >
+                    Save PIN
+                  </button>
+                </form>
+
+                {/* Withdrawal Transactions */}
+                {withdrawals.length === 0 ? (
+                  <div className="bg-[#0F1720] border border-dashed border-[#233546] rounded-xl py-10 px-4 text-center space-y-2">
+                    <ReceiptText className="w-7 h-7 text-[#4D657C] mx-auto" />
+                    <div className="text-xs font-semibold text-[#A9B9C9]">No withdrawals yet</div>
+                    <p className="text-[11px] text-[#748A9F] max-w-xs mx-auto">
+                      Your submitted payouts appear here with live escrow status and reference codes.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2" data-testid="withdrawal-ledger-list">
+                    {withdrawals.map((wd) => {
+                      const isDone = wd.status === 'completed';
+                      const isCancelled = wd.status === 'cancelled';
+                      const StatusIcon = isDone ? CheckCircle2 : isCancelled ? XCircle : Clock;
+                      return (
+                        <div
+                          key={wd.id}
+                          className="bg-[#0F1720] border border-[#1C2A37] rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3"
+                        >
+                          <div className="flex items-start gap-3 min-w-0">
+                            <div
+                              className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                                isDone
+                                  ? 'bg-[#1EE082]/12 text-[#1EE082]'
+                                  : isCancelled
+                                    ? 'bg-zinc-700/30 text-zinc-400'
+                                    : 'bg-amber-500/12 text-amber-400'
+                              }`}
+                            >
+                              <StatusIcon className="w-4 h-4" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-mono-tabular text-xs font-bold text-white">
+                                  {wd.referenceCode}
+                                </span>
+                                <span className="text-[#4B6177]">·</span>
+                                <span className="text-[11px] text-[#A2B6C9]">
+                                  {WITHDRAWAL_RAILS[wd.rail]?.shortName || wd.rail}
+                                </span>
+                              </div>
+                              <div className="text-[11px] font-mono-tabular text-[#7A91A8] mt-0.5 truncate">
+                                {wd.destinationMasked} · Fee {formatInrPlain(wd.fee)}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-3 ml-auto">
+                            <div className="text-right">
+                              <div className="font-mono-tabular text-sm font-extrabold text-[#1EE082]">
+                                {formatInrPlain(wd.netAmount)}
+                              </div>
+                              <div
+                                className={`text-[10px] font-bold uppercase tracking-wide ${
+                                  isDone
+                                    ? 'text-[#1EE082]'
+                                    : isCancelled
+                                      ? 'text-zinc-500'
+                                      : 'text-amber-400'
+                                }`}
+                              >
+                                {wd.status === 'processing' ? 'Clearing' : wd.status}
+                              </div>
+                            </div>
+                            {(wd.status === 'processing' || wd.status === 'pending_review') && (
+                              <button
+                                type="button"
+                                onClick={() => void onCancelWithdrawal(wd.id)}
+                                className="px-2.5 py-1.5 bg-[#192735] hover:bg-rose-600/80 text-zinc-200 hover:text-white border border-[#283B4E] rounded-lg text-[11px] font-bold transition-colors"
+                              >
+                                Cancel
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
-
-              {/* Amount & Security PIN */}
-              <form onSubmit={handleWithdrawSubmit} className="space-y-3 pt-1 border-t border-slate-800/80">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label htmlFor="withdraw-amount-input" className="text-xs font-semibold text-slate-300">
-                        3. Withdrawal Amount (₹)
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setWithdrawAmount(Math.floor(wallet.balance).toString())}
-                        className="text-[11px] font-semibold text-emerald-400 hover:text-emerald-300"
-                      >
-                        Max
-                      </button>
-                    </div>
-                    <input
-                      id="withdraw-amount-input"
-                      type="number"
-                      step="0.01"
-                      min={railCfg.minAmount}
-                      max={railCfg.maxAmount}
-                      value={withdrawAmount}
-                      onChange={(e) => setWithdrawAmount(e.target.value)}
-                      className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono-tabular text-white focus:outline-none focus:border-emerald-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label htmlFor="withdraw-pin-input" className="flex items-center gap-1.5 text-xs font-semibold text-slate-300 mb-1">
-                      <Lock className="w-3.5 h-3.5 text-amber-400" />
-                      <span>{wallet.hasPin ? '4. Confirm Security PIN' : '4. Set 4–6 Digit Security PIN'}</span>
-                    </label>
-                    <input
-                      id="withdraw-pin-input"
-                      type="password"
-                      inputMode="numeric"
-                      maxLength={6}
-                      value={withdrawPin}
-                      onChange={(e) => setWithdrawPin(e.target.value.replace(/\D/g, ''))}
-                      placeholder={wallet.hasPin ? 'Enter 4–6 digit PIN' : 'Create 4–6 digit PIN'}
-                      className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono-tabular text-white focus:outline-none focus:border-emerald-500"
-                    />
-                  </div>
-                </div>
-
-                {/* Live Fee & Net Payout Summary */}
-                <div className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                  <div className="space-y-0.5">
-                    <div className="text-slate-400">
-                      Gross: <span className="font-mono-tabular text-slate-200">{formatCurrency(quote.amount)}</span>
-                      <span className="mx-2">·</span>
-                      Rail Fee: <span className="font-mono-tabular text-slate-200">{formatCurrency(quote.fee)}</span>
-                    </div>
-                    {!quote.valid && quote.error && (
-                      <div className="text-rose-400 font-medium">{quote.error}</div>
-                    )}
-                  </div>
-                  <div className="text-right">
-                    <div className="text-[11px] text-slate-400">Net Disbursement</div>
-                    <div className="font-mono-tabular text-base font-bold text-emerald-400">
-                      {formatCurrency(quote.netAmount)}
-                    </div>
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  data-testid="submit-withdrawal-btn"
-                  disabled={busy || !selectedMethodId || !quote.valid}
-                  className="w-full py-3 px-4 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-display font-bold text-sm rounded-xl transition-colors disabled:opacity-45 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2"
-                >
-                  <ArrowUpRight className="w-4 h-4" />
-                  <span>Confirm Secure Withdrawal</span>
-                </button>
-              </form>
-            </div>
-          )}
-
-          {tab === 'deposit' && (
-            <form onSubmit={handleDepositSubmit} className="space-y-4">
-              <div className="space-y-2">
-                <div className="text-xs font-semibold text-slate-300">Funding Source</div>
-                <div className="grid grid-cols-3 gap-2">
-                  {[
-                    { id: 'card' as const, label: 'UPI / RuPay / Card', note: 'Instant' },
-                    { id: 'usdc' as const, label: 'Crypto INR Eq.', note: 'Zero Fee' },
-                    { id: 'wire' as const, label: 'Bank IMPS / NEFT', note: 'Cleared' },
-                  ].map((src) => (
-                    <button
-                      key={src.id}
-                      type="button"
-                      onClick={() => setDepositSource(src.id)}
-                      className={`p-3 rounded-lg border text-left transition-colors ${
-                        depositSource === src.id
-                          ? 'bg-[#1D283A] border-emerald-500/70 text-white'
-                          : 'bg-[#0E1420] border-slate-800 text-slate-300 hover:border-slate-700'
-                      }`}
-                    >
-                      <div className="text-xs font-semibold">{src.label}</div>
-                      <div className="text-[11px] text-slate-400 mt-0.5">{src.note}</div>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <label htmlFor="deposit-amount-input" className="block text-xs font-semibold text-slate-300">
-                  Deposit Amount (₹10 – ₹25,000)
-                </label>
-                <input
-                  id="deposit-amount-input"
-                  type="number"
-                  step="1"
-                  min="10"
-                  max="25000"
-                  value={depositAmount}
-                  onChange={(e) => setDepositAmount(e.target.value)}
-                  className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2.5 text-base font-mono-tabular text-white focus:outline-none focus:border-emerald-500"
-                />
-                <div className="grid grid-cols-5 gap-2">
-                  {[25, 50, 100, 500, 1000].map((val) => (
-                    <button
-                      key={val}
-                      type="button"
-                      onClick={() => setDepositAmount(String(val))}
-                      className="py-1.5 text-xs font-mono-tabular font-semibold bg-[#0E1420] hover:bg-[#1A2436] border border-slate-800 text-slate-200 rounded-md"
-                    >
-                      +₹{val}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                data-testid="submit-deposit-btn"
-                disabled={busy}
-                className="w-full py-3 px-4 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-display font-bold text-sm rounded-xl transition-colors disabled:opacity-50 inline-flex items-center justify-center gap-2"
-              >
-                <ArrowDownLeft className="w-4 h-4" />
-                <span>Deposit Funds Now</span>
-              </button>
-            </form>
-          )}
-
-          {tab === 'history' && (
-            <div className="space-y-5">
-              {/* Withdrawal Security PIN Setting */}
-              <form
-                onSubmit={handlePinSave}
-                className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3.5 flex flex-wrap items-end justify-between gap-3"
-              >
-                <div className="flex-1 min-w-[200px]">
-                  <label htmlFor="update-pin-input" className="block text-xs font-semibold text-slate-300 mb-1">
-                    {wallet.hasPin ? 'Update Withdrawal Security PIN' : 'Set Withdrawal Security PIN (4–6 Digits)'}
-                  </label>
-                  <input
-                    id="update-pin-input"
-                    type="password"
-                    inputMode="numeric"
-                    maxLength={6}
-                    value={newPinInput}
-                    onChange={(e) => setNewPinInput(e.target.value.replace(/\D/g, ''))}
-                    placeholder="Enter 4–6 digits"
-                    className="w-full bg-[#131B29] border border-slate-700 rounded-md px-3 py-1.5 text-xs font-mono-tabular text-white focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold rounded-md transition-colors"
-                >
-                  Save PIN
-                </button>
-              </form>
-
-              {/* Withdrawals Ledger */}
-              {withdrawals.length === 0 ? (
-                <div className="py-8 text-center text-xs text-slate-400">
-                  No withdrawals submitted yet. Requests appear here with escrow tracking and reference codes.
-                </div>
-              ) : (
-                <div className="space-y-2" data-testid="withdrawal-ledger-list">
-                  {withdrawals.map((wd) => (
-                    <div
-                      key={wd.id}
-                      className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
-                    >
-                      <div className="space-y-0.5">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono-tabular font-bold text-white">{wd.referenceCode}</span>
-                          <span className="text-slate-500">·</span>
-                          <span className="text-slate-300">{WITHDRAWAL_RAILS[wd.rail]?.shortName || wd.rail}</span>
-                          <span className="text-slate-500">·</span>
-                          <span className="font-mono-tabular text-slate-400">{wd.destinationMasked}</span>
-                        </div>
-                        <div className="text-[11px] text-slate-400">
-                          Gross {formatCurrency(wd.amount)} · Fee {formatCurrency(wd.fee)} · Net{' '}
-                          <span className="text-emerald-400 font-semibold font-mono-tabular">
-                            {formatCurrency(wd.netAmount)}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-3">
-                        <span
-                          className={`font-semibold capitalize ${
-                            wd.status === 'completed'
-                              ? 'text-emerald-400'
-                              : wd.status === 'cancelled'
-                                ? 'text-slate-500'
-                                : 'text-amber-400'
-                          }`}
-                        >
-                          {wd.status === 'processing' ? 'Escrow Clearing' : wd.status}
-                        </span>
-                        {(wd.status === 'processing' || wd.status === 'pending_review') && (
-                          <button
-                            type="button"
-                            onClick={() => void onCancelWithdrawal(wd.id)}
-                            className="px-2.5 py-1 bg-slate-800 hover:bg-rose-600/80 text-slate-200 hover:text-white rounded text-[11px] font-semibold transition-colors"
-                          >
-                            Cancel &amp; Refund
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </div>
     </div>

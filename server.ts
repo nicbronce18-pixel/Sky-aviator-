@@ -823,12 +823,12 @@ async function createAppServer() {
               ? msg.playerName.trim().slice(0, 28)
               : activeAcc.displayName;
 
-          if (!Number.isFinite(amount) || amount < 1 || amount > 10000) {
+          if (!Number.isFinite(amount) || amount < 10 || amount > 10000) {
             ws.send(
               JSON.stringify({
                 type: 'error',
                 code: 'INVALID_STAKE',
-                message: 'Bet stake must be between ₹1.00 and ₹10,000.00.',
+                message: 'Bet stake must be between ₹10.00 and ₹10,000.00.',
               })
             );
             return;

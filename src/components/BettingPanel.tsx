@@ -18,7 +18,9 @@ interface BettingPanelProps {
   onCancelQueue: (panelIndex: 0 | 1) => void;
 }
 
-const PRESET_STAKES = [1, 2, 5, 10];
+const PRESET_STAKES = [10, 20, 50, 100];
+const MIN_STAKE = 10;
+const MAX_STAKE = 10000;
 
 export const BettingPanel: React.FC<BettingPanelProps> = ({
   panelIndex,
@@ -36,7 +38,7 @@ export const BettingPanel: React.FC<BettingPanelProps> = ({
 }) => {
   const [mode, setMode] = useState<'manual' | 'auto'>('manual');
   const [collapsed, setCollapsed] = useState<boolean>(false);
-  const [stakeInput, setStakeInput] = useState<string>('1.00');
+  const [stakeInput, setStakeInput] = useState<string>('10.00');
   const [autoCashoutEnabled, setAutoCashoutEnabled] = useState<boolean>(false);
   const [autoCashoutTarget, setAutoCashoutTarget] = useState<string>('2.00');
 
@@ -48,7 +50,7 @@ export const BettingPanel: React.FC<BettingPanelProps> = ({
   const effectiveAuto = mode === 'auto' || autoCashoutEnabled ? parsedAutoTarget : null;
 
   const adjustStake = (delta: number) => {
-    const next = Math.min(10000, Math.max(1, parsedStake + delta));
+    const next = Math.min(MAX_STAKE, Math.max(MIN_STAKE, parsedStake + delta));
     setStakeInput(next.toFixed(2));
   };
 
@@ -67,7 +69,7 @@ export const BettingPanel: React.FC<BettingPanelProps> = ({
       return;
     }
 
-    const stake = Math.min(10000, Math.max(1, parsedStake));
+    const stake = Math.min(MAX_STAKE, Math.max(MIN_STAKE, parsedStake));
     if (phase === 'betting') {
       onPlaceBet(panelIndex, stake, effectiveAuto);
     } else {
@@ -79,8 +81,8 @@ export const BettingPanel: React.FC<BettingPanelProps> = ({
   const potentialPayout =
     isLockedInRound && activeBet ? calculatePayout(activeBet.amount, currentMultiplier) : 0;
   const stakeInvalid =
-    parsedStake < 1 ||
-    parsedStake > 10000 ||
+    parsedStake < MIN_STAKE ||
+    parsedStake > MAX_STAKE ||
     (!isLockedInRound && !queuedBet && parsedStake > balance);
 
   let primaryWord = 'Bet';
@@ -176,7 +178,7 @@ export const BettingPanel: React.FC<BettingPanelProps> = ({
                   type="button"
                   aria-label={`Decrease stake slot ${panelIndex + 1}`}
                   disabled={isLockedInRound || Boolean(queuedBet)}
-                  onClick={() => adjustStake(-1)}
+                  onClick={() => adjustStake(-10)}
                   className="w-5 h-5 rounded-full bg-[#272930] hover:bg-[#353842] text-zinc-200 flex items-center justify-center shrink-0 disabled:opacity-40"
                 >
                   <Minus className="w-3 h-3" />
@@ -184,8 +186,8 @@ export const BettingPanel: React.FC<BettingPanelProps> = ({
                 <input
                   type="number"
                   step="1"
-                  min="1"
-                  max="10000"
+                  min={MIN_STAKE}
+                  max={MAX_STAKE}
                   aria-label={`Bet amount slot ${panelIndex + 1}`}
                   disabled={isLockedInRound || Boolean(queuedBet)}
                   value={stakeInput}
@@ -196,7 +198,7 @@ export const BettingPanel: React.FC<BettingPanelProps> = ({
                   type="button"
                   aria-label={`Increase stake slot ${panelIndex + 1}`}
                   disabled={isLockedInRound || Boolean(queuedBet)}
-                  onClick={() => adjustStake(1)}
+                  onClick={() => adjustStake(10)}
                   className="w-5 h-5 rounded-full bg-[#272930] hover:bg-[#353842] text-zinc-200 flex items-center justify-center shrink-0 disabled:opacity-40"
                 >
                   <Plus className="w-3 h-3" />
@@ -236,7 +238,7 @@ export const BettingPanel: React.FC<BettingPanelProps> = ({
                 <span className="text-sm font-mono-tabular font-semibold whitespace-nowrap">
                   {stakeInvalid && !isLockedInRound && !queuedBet ? (
                     <span className="text-xs">
-                      {parsedStake > balance ? 'Insufficient Balance' : 'Min ₹1 · Max ₹10,000'}
+                      {parsedStake > balance ? 'Insufficient Balance' : 'Min ₹10 · Max ₹10,000'}
                     </span>
                   ) : (
                     <>

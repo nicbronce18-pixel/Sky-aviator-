@@ -1,6 +1,8 @@
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { HelpCircle, History, Menu, Music, ShieldCheck, Volume2, VolumeX, X } from 'lucide-react';
+import { HelpCircle, History, Menu, Volume2, VolumeX, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AccountInfoModal } from './components/AccountInfoModal';
+import { AccountMenuDrawer, type AccountSection } from './components/AccountMenuDrawer';
 import { AviatorCanvas } from './components/AviatorCanvas';
 import { BettingPanel } from './components/BettingPanel';
 import { CashierModal } from './components/CashierModal';
@@ -125,6 +127,14 @@ function AviatorDeckApp() {
   const [cashierTab, setCashierTab] = useState<'withdraw' | 'deposit' | 'history'>('withdraw');
   const [fairOpen, setFairOpen] = useState(false);
   const [selectedFairRound, setSelectedFairRound] = useState<RoundHistoryItem | null>(null);
+  const [accountSection, setAccountSection] = useState<AccountSection | null>(null);
+  const [unreadMessages, setUnreadMessages] = useState<number>(() => {
+    try {
+      return window.localStorage.getItem('aerovault_msg_read_v1') === '1' ? 0 : 1;
+    } catch {
+      return 1;
+    }
+  });
 
   const activeAccountKey = firebaseUser ? firebaseUser.uid : guestSessionId;
   const activeAccountKeyRef = useRef(activeAccountKey);
@@ -693,6 +703,7 @@ function AviatorDeckApp() {
 
           <button
             type="button"
+            data-testid="open-menu-btn"
             aria-label={menuOpen ? 'Close menu' : 'Open menu'}
             onClick={() => setMenuOpen((v) => !v)}
             className="w-8 h-8 rounded-full bg-[#1B1C20] hover:bg-[#25272E] border border-[#2B2D34] flex items-center justify-center text-zinc-300"
@@ -700,103 +711,6 @@ function AviatorDeckApp() {
             {menuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
           </button>
         </div>
-
-        {/* Hamburger Menu Dropdown */}
-        {menuOpen && (
-          <div className="absolute right-3 top-14 w-60 bg-[#1B1C20] border border-[#2B2D34] rounded-xl shadow-2xl p-2 space-y-1 z-50">
-            <button
-              type="button"
-              onClick={() => {
-                setCashierTab('withdraw');
-                setCashierOpen(true);
-                setMenuOpen(false);
-              }}
-              className="w-full text-left px-3 py-2 rounded-lg text-xs font-semibold text-zinc-200 hover:bg-[#25272E]"
-            >
-              Secure Withdrawals
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setCashierTab('deposit');
-                setCashierOpen(true);
-                setMenuOpen(false);
-              }}
-              className="w-full text-left px-3 py-2 rounded-lg text-xs font-semibold text-zinc-200 hover:bg-[#25272E]"
-            >
-              Instant Deposit
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setCashierTab('history');
-                setCashierOpen(true);
-                setMenuOpen(false);
-              }}
-              className="w-full text-left px-3 py-2 rounded-lg text-xs font-semibold text-zinc-200 hover:bg-[#25272E]"
-            >
-              Withdrawal Ledger &amp; PIN
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedFairRound(null);
-                setFairOpen(true);
-                setMenuOpen(false);
-              }}
-              className="w-full text-left px-3 py-2 rounded-lg text-xs font-semibold text-zinc-200 hover:bg-[#25272E] flex items-center gap-2"
-            >
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Provably Fair &amp; How to Play</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleToggleMusic()}
-              className="w-full text-left px-3 py-2 rounded-lg text-xs font-semibold text-zinc-200 hover:bg-[#25272E] flex items-center justify-between gap-2"
-            >
-              <span className="flex items-center gap-2">
-                <Music className="w-3.5 h-3.5 text-amber-400" />
-                <span>Background Music</span>
-              </span>
-              <span className={musicEnabled ? 'text-emerald-400' : 'text-zinc-500'}>
-                {musicEnabled ? 'ON' : 'OFF'}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleToggleSfx()}
-              className="w-full text-left px-3 py-2 rounded-lg text-xs font-semibold text-zinc-200 hover:bg-[#25272E] flex items-center justify-between gap-2"
-            >
-              <span className="flex items-center gap-2">
-                {sfxEnabled ? (
-                  <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
-                ) : (
-                  <VolumeX className="w-3.5 h-3.5 text-zinc-500" />
-                )}
-                <span>Cash &amp; Crash Sound</span>
-              </span>
-              <span className={sfxEnabled ? 'text-emerald-400' : 'text-zinc-500'}>
-                {sfxEnabled ? 'ON' : 'OFF'}
-              </span>
-            </button>
-            {authReady && (
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  if (firebaseUser) {
-                    void signOutAccount();
-                  } else {
-                    void signInWithGoogle();
-                  }
-                }}
-                className="w-full text-left px-3 py-2 rounded-lg text-xs font-semibold text-emerald-400 hover:bg-[#25272E]"
-              >
-                {firebaseUser ? 'Sign Out Google Account' : 'Sign In with Google'}
-              </button>
-            )}
-          </div>
-        )}
       </header>
 
       {/* Main Content */}
@@ -933,6 +847,71 @@ function AviatorDeckApp() {
         currentClientSeed={round.clientSeed}
         currentNonce={round.nonce}
         onClose={() => setFairOpen(false)}
+      />
+
+      <AccountMenuDrawer
+        open={menuOpen}
+        unreadMessages={unreadMessages}
+        isSignedIn={Boolean(firebaseUser)}
+        musicEnabled={musicEnabled}
+        sfxEnabled={sfxEnabled}
+        onClose={() => setMenuOpen(false)}
+        onSelectSection={(section) => {
+          if (section === 'transactions') {
+            setCashierTab('history');
+            setCashierOpen(true);
+            return;
+          }
+          if (section === 'messages' && unreadMessages > 0) {
+            setUnreadMessages(0);
+            try {
+              window.localStorage.setItem('aerovault_msg_read_v1', '1');
+            } catch {
+              // Ignore storage errors
+            }
+          }
+          setAccountSection(section);
+        }}
+        onWithdraw={() => {
+          setCashierTab('withdraw');
+          setCashierOpen(true);
+        }}
+        onDeposit={() => {
+          setCashierTab('deposit');
+          setCashierOpen(true);
+        }}
+        onLogout={() => {
+          if (firebaseUser) {
+            void signOutAccount();
+          } else {
+            setAccountSection('profile');
+          }
+        }}
+        onToggleMusic={handleToggleMusic}
+        onToggleSfx={handleToggleSfx}
+        onOpenFair={() => {
+          setSelectedFairRound(null);
+          setFairOpen(true);
+        }}
+      />
+
+      <AccountInfoModal
+        section={accountSection}
+        firebaseUser={firebaseUser}
+        accountKey={activeAccountKey}
+        wallet={wallet}
+        myBets={myBets}
+        onClose={() => setAccountSection(null)}
+        onSignIn={() => void signInWithGoogle()}
+        onSignOut={() => void signOutAccount()}
+        onOpenDeposit={() => {
+          setCashierTab('deposit');
+          setCashierOpen(true);
+        }}
+        onOpenWithdraw={() => {
+          setCashierTab('withdraw');
+          setCashierOpen(true);
+        }}
       />
     </div>
   );
