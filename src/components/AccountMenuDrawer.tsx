@@ -1,14 +1,11 @@
 import {
-  Award,
   CircleUserRound,
   CreditCard,
-  Gift,
   List,
   LogOut,
   Mail,
   Music,
   ShieldCheck,
-  Ticket,
   UserPlus,
   Volume2,
   VolumeX,
@@ -95,24 +92,6 @@ export function AccountMenuDrawer({
       onClick: () => onSelectSection('transactions'),
     },
     {
-      key: 'vip',
-      label: 'VIP level',
-      icon: Award,
-      onClick: () => onSelectSection('vip'),
-    },
-    {
-      key: 'bonuses',
-      label: 'Bonuses & Offers',
-      icon: Gift,
-      onClick: () => onSelectSection('bonuses'),
-    },
-    {
-      key: 'rewards',
-      label: 'Rewards',
-      icon: Ticket,
-      onClick: () => onSelectSection('rewards'),
-    },
-    {
       key: 'messages',
       label: 'Messages',
       icon: Mail,
@@ -146,7 +125,7 @@ export function AccountMenuDrawer({
         type="button"
         aria-label="Close account menu"
         onClick={onClose}
-        className="absolute inset-0 bg-black/65 backdrop-blur-[1px] cursor-default"
+        className="absolute inset-0 bg-black/70 cursor-default"
       />
 
       {/* Slide-over drawer matching dark slate-navy reference */}
@@ -203,7 +182,7 @@ export function AccountMenuDrawer({
           </button>
         </div>
 
-        {/* Exact 10-item vertical menu list */}
+        {/* Vertical menu list */}
         <nav className="flex-1 overflow-y-auto py-1 space-y-0.5">
           {menuItems.map((item) => {
             const Icon = item.icon;

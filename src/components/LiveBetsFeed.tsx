@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { History, ShieldCheck } from 'lucide-react';
+import { ShieldCheck } from 'lucide-react';
 import { STACK_AVATARS, getPilotAvatarUrl } from '../lib/avatars';
 import { getMultiplierTier } from '../shared/aviatorMath';
 import type { LiveBetEntry, RoundLobbyStats, SettledBetRecord } from '../shared/types';
@@ -49,18 +49,16 @@ function formatInrAmount(value: number): string {
 export const LiveBetsFeed: React.FC<LiveBetsFeedProps> = ({
   liveBets,
   previousRoundBets,
-  myHistory,
   activeSessionId,
   userPhotoUrl = null,
   stats,
   onOpenFairModal,
 }) => {
-  const [tab, setTab] = useState<'all' | 'my' | 'top'>('all');
-  const [showPreviousHand, setShowPreviousHand] = useState(false);
+  const [tab, setTab] = useState<'all' | 'previous' | 'top'>('all');
 
   const displayedRows = useMemo(() => {
-    if (tab === 'all') {
-      const source = showPreviousHand ? previousRoundBets : liveBets;
+    if (tab === 'all' || tab === 'previous') {
+      const source = tab === 'previous' ? previousRoundBets : liveBets;
       return [...source].sort((a, b) => {
         const aMine = a.sessionId === activeSessionId ? 1 : 0;
         const bMine = b.sessionId === activeSessionId ? 1 : 0;
@@ -72,26 +70,17 @@ export const LiveBetsFeed: React.FC<LiveBetsFeedProps> = ({
       });
     }
 
-    if (tab === 'top') {
-      const combined = [...liveBets, ...previousRoundBets].filter(
-        (b) => b.status === 'cashed_out' && (b.payout ?? 0) > 0
-      );
-      const seen = new Set<string>();
-      const unique = combined.filter((b) => {
-        if (seen.has(b.betId)) return false;
-        seen.add(b.betId);
-        return true;
-      });
-      return unique.sort((a, b) => (b.payout ?? 0) - (a.payout ?? 0)).slice(0, 20);
-    }
-
-    return [];
-  }, [tab, showPreviousHand, liveBets, previousRoundBets, activeSessionId]);
-
-  const myLive = useMemo(
-    () => liveBets.filter((b) => b.sessionId === activeSessionId),
-    [liveBets, activeSessionId]
-  );
+    const combined = [...liveBets, ...previousRoundBets].filter(
+      (b) => b.status === 'cashed_out' && (b.payout ?? 0) > 0
+    );
+    const seen = new Set<string>();
+    const unique = combined.filter((b) => {
+      if (seen.has(b.betId)) return false;
+      seen.add(b.betId);
+      return true;
+    });
+    return unique.sort((a, b) => (b.payout ?? 0) - (a.payout ?? 0)).slice(0, 20);
+  }, [tab, liveBets, previousRoundBets, activeSessionId]);
 
   const progressPct =
     stats.totalBetsCount > 0
@@ -104,13 +93,13 @@ export const LiveBetsFeed: React.FC<LiveBetsFeedProps> = ({
       data-testid="live-bets-feed"
       className="bg-[#1B1C20] border border-[#2B2D34] rounded-2xl flex flex-col overflow-hidden h-full max-h-[580px] lg:max-h-[640px]"
     >
-      {/* Top Pill Tabs: All Bets | My Bets | Top */}
-      <div className="p-2.5 pb-2 border-b border-[#25272E] space-y-2.5">
+      {/* Top Pill Tabs: All Bets | Previous | Top */}
+      <div className="p-2.5 pb-2 border-b border-[#25272E] space-y-2">
         <div className="grid grid-cols-3 p-0.5 bg-[#111215] border border-[#26282F] rounded-full">
           <button
             type="button"
             onClick={() => setTab('all')}
-            className={`py-1 text-xs font-semibold rounded-full transition-colors whitespace-nowrap ${
+            className={`py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap ${
               tab === 'all' ? 'bg-[#2C2E35] text-white' : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
@@ -118,17 +107,17 @@ export const LiveBetsFeed: React.FC<LiveBetsFeedProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setTab('my')}
-            className={`py-1 text-xs font-semibold rounded-full transition-colors whitespace-nowrap ${
-              tab === 'my' ? 'bg-[#2C2E35] text-white' : 'text-zinc-400 hover:text-zinc-200'
+            onClick={() => setTab('previous')}
+            className={`py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap ${
+              tab === 'previous' ? 'bg-[#2C2E35] text-white' : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
-            My Bets
+            Previous
           </button>
           <button
             type="button"
             onClick={() => setTab('top')}
-            className={`py-1 text-xs font-semibold rounded-full transition-colors whitespace-nowrap ${
+            className={`py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap ${
               tab === 'top' ? 'bg-[#2C2E35] text-white' : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
@@ -136,58 +125,42 @@ export const LiveBetsFeed: React.FC<LiveBetsFeedProps> = ({
           </button>
         </div>
 
-        {/* Summary Bar matching Reference Screenshots */}
-        <div className="flex items-center justify-between gap-2 px-0.5">
-          <div className="flex flex-col gap-1 min-w-0">
-            <div className="flex items-center gap-2">
-              <div className="flex items-center -space-x-1.5 shrink-0">
+        {/* Summary Card matching classic Aviator reference */}
+        <div className="bg-[#141519] border border-[#23252C] rounded-xl px-3 pt-2.5 pb-2">
+          <div className="flex items-end justify-between gap-2">
+            <div className="flex flex-col gap-1 min-w-0">
+              <div className="flex items-center -space-x-2 shrink-0">
                 {STACK_AVATARS.map((src, idx) => (
                   <PlayerAvatar
                     key={idx}
                     src={src}
                     alt={`Player ${idx + 1}`}
-                    className="w-4 h-4 border-[#1B1C20]"
+                    className="w-6 h-6 border border-[#3E8E22] ring-1 ring-[#141519]"
                   />
                 ))}
               </div>
-              <span className="font-mono-tabular text-xs font-bold text-zinc-100 whitespace-nowrap">
+              <span className="font-mono-tabular text-[13px] font-semibold text-zinc-100 whitespace-nowrap leading-none">
                 {stats.cashedOutCount}/{stats.totalBetsCount}{' '}
-                <span className="font-sans font-medium text-zinc-400">Bets</span>
+                <span className="font-sans font-normal text-zinc-400 text-xs">Bets</span>
               </span>
             </div>
-            <div className="w-28 h-1 bg-[#111215] rounded-full overflow-hidden">
-              <div
-                className="h-full bg-[#28A728] transition-all duration-300"
-                style={{ width: `${progressPct}%` }}
-              />
-            </div>
-          </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="text-right leading-tight">
-              <div className="font-mono-tabular text-xs sm:text-sm font-bold text-white">
+            <div className="text-right leading-tight shrink-0">
+              <div className="font-mono-tabular text-lg sm:text-xl font-extrabold text-white tracking-tight">
                 {stats.totalWinUsd.toLocaleString('en-IN', {
                   minimumFractionDigits: 2,
                   maximumFractionDigits: 2,
                 })}
               </div>
-              <div className="text-[10px] text-zinc-400 font-medium">Total win INR</div>
+              <div className="text-[11px] text-zinc-400 font-medium mt-0.5">Total win INR</div>
             </div>
+          </div>
 
-            {tab === 'all' && (
-              <button
-                type="button"
-                onClick={() => setShowPreviousHand((v) => !v)}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors whitespace-nowrap ${
-                  showPreviousHand
-                    ? 'bg-[#2C2E35] border-zinc-500 text-white'
-                    : 'bg-[#111215] border-[#2B2D34] text-zinc-300 hover:text-white'
-                }`}
-              >
-                <History className="w-3 h-3" />
-                <span>Previous hand</span>
-              </button>
-            )}
+          <div className="mt-2 h-1.5 w-full bg-[#26282E] rounded-full overflow-hidden">
+            <div
+              className="h-full bg-[#61B522] rounded-full transition-all duration-300"
+              style={{ width: `${progressPct}%` }}
+            />
           </div>
         </div>
       </div>
@@ -202,100 +175,11 @@ export const LiveBetsFeed: React.FC<LiveBetsFeedProps> = ({
 
       {/* Rows */}
       <div className="flex-1 overflow-y-auto p-1.5 space-y-1">
-        {tab === 'my' ? (
-          myLive.length === 0 && myHistory.length === 0 ? (
-            <div className="py-12 px-4 text-center text-xs text-zinc-500">
-              Place a bet on Ticket 1 or 2 to see your live &amp; settled rounds here.
-            </div>
-          ) : (
-            <>
-              {myLive.map((bet) => {
-                const won = bet.status === 'cashed_out';
-                const mult = bet.cashoutMultiplier ?? 0;
-                return (
-                  <div
-                    key={bet.betId}
-                    className={`grid grid-cols-12 items-center px-2 py-1.5 rounded-lg border text-xs ${
-                      won
-                        ? 'bg-[#16391C]/90 border-[#28A728]/55'
-                        : 'bg-[#141519] border-[#23252C]'
-                    }`}
-                  >
-                    <div className="col-span-3 flex items-center gap-1.5 min-w-0">
-                      <PlayerAvatar
-                        src={userPhotoUrl || getPilotAvatarUrl(bet.avatarId ?? 0, activeSessionId)}
-                        alt="You"
-                        className="w-6 h-6 border-emerald-400/50"
-                      />
-                      <span className="truncate font-semibold text-emerald-300">You</span>
-                    </div>
-                    <div className="col-span-3 text-right font-mono-tabular text-[11px] text-zinc-200 font-semibold whitespace-nowrap">
-                      {formatInrAmount(bet.amount)}
-                    </div>
-                    <div className="col-span-2 flex justify-center">
-                      {won ? (
-                        <span
-                          className={`px-1.5 py-0.5 rounded-full bg-[#0B0C0F] font-mono-tabular text-[10px] font-bold whitespace-nowrap ${getMultiplierTextColor(
-                            mult
-                          )}`}
-                        >
-                          {mult.toFixed(2)}x
-                        </span>
-                      ) : (
-                        <span className="text-zinc-600">—</span>
-                      )}
-                    </div>
-                    <div className="col-span-4 text-right font-mono-tabular text-[11px] font-bold text-white whitespace-nowrap">
-                      {won && bet.payout !== null ? formatInrAmount(bet.payout) : '—'}
-                    </div>
-                  </div>
-                );
-              })}
-
-              {myHistory.map((item) => {
-                const won = item.status === 'won';
-                return (
-                  <div
-                    key={item.id}
-                    className={`grid grid-cols-12 items-center px-2 py-1.5 rounded-lg border text-xs ${
-                      won
-                        ? 'bg-[#16391C]/90 border-[#28A728]/55'
-                        : 'bg-[#141519] border-[#23252C]'
-                    }`}
-                  >
-                    <div className="col-span-3 flex items-center gap-1.5 min-w-0">
-                      <PlayerAvatar
-                        src={userPhotoUrl || getPilotAvatarUrl(item.panelIndex, activeSessionId)}
-                        alt="You"
-                        className="w-6 h-6"
-                      />
-                      <span className="truncate text-zinc-300">{item.roundId}</span>
-                    </div>
-                    <div className="col-span-3 text-right font-mono-tabular text-[11px] text-zinc-200 font-semibold whitespace-nowrap">
-                      {formatInrAmount(item.amount)}
-                    </div>
-                    <div className="col-span-2 flex justify-center">
-                      <span
-                        className={`px-1.5 py-0.5 rounded-full bg-[#0B0C0F] font-mono-tabular text-[10px] font-bold whitespace-nowrap ${
-                          won
-                            ? getMultiplierTextColor(item.cashoutMultiplier)
-                            : 'text-rose-400'
-                        }`}
-                      >
-                        {item.cashoutMultiplier.toFixed(2)}x
-                      </span>
-                    </div>
-                    <div className="col-span-4 text-right font-mono-tabular text-[11px] font-bold text-white whitespace-nowrap">
-                      {won ? formatInrAmount(item.payout) : '0.00'}
-                    </div>
-                  </div>
-                );
-              })}
-            </>
-          )
-        ) : displayedRows.length === 0 ? (
+        {displayedRows.length === 0 ? (
           <div className="py-10 px-4 text-center text-xs text-zinc-500">
-            Waiting for pilots to board this flight...
+            {tab === 'previous'
+              ? 'No previous round results yet.'
+              : 'Waiting for pilots to board this flight...'}
           </div>
         ) : (
           displayedRows.map((bet) => {

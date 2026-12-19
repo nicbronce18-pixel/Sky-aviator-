@@ -5,7 +5,6 @@ import {
   Building2,
   Check,
   CheckCircle2,
-  Clock,
   Coins,
   CreditCard,
   Eye,
@@ -36,15 +35,29 @@ import type {
   WithdrawalRecord,
 } from '../shared/types';
 
+export interface DepositRecord {
+  id: string;
+  referenceCode: string;
+  amount: number;
+  methodId: 'upi' | 'imps' | 'card' | 'crypto';
+  methodLabel: string;
+  status: 'success' | 'failed';
+  createdAt: number;
+}
+
 interface CashierModalProps {
   open: boolean;
   initialTab: 'withdraw' | 'deposit' | 'history';
   wallet: WalletSummary;
   paymentMethods: SavedPaymentMethod[];
   withdrawals: WithdrawalRecord[];
+  depositHistory?: DepositRecord[];
   isSignedIn: boolean;
   onClose: () => void;
-  onDeposit: (amount: number) => Promise<void>;
+  onDeposit: (
+    amount: number,
+    method?: { id: 'upi' | 'imps' | 'card' | 'crypto'; label: string }
+  ) => Promise<DepositRecord | void>;
   onAddPaymentMethod: (payload: {
     rail: PayoutRail;
     label: string;
@@ -86,6 +99,32 @@ function getRailIcon(rail: PayoutRail) {
   }
 }
 
+function getWithdrawalTitle(rail: PayoutRail): string {
+  switch (rail) {
+    case 'paypal':
+      return 'UPI Withdrawal';
+    case 'bank_ach':
+      return 'Bank Withdrawal';
+    case 'card_direct':
+      return 'Card Withdrawal';
+    case 'crypto_usdc':
+      return 'USDC Withdrawal';
+  }
+}
+
+function getDepositTitle(methodId: DepositRecord['methodId']): string {
+  switch (methodId) {
+    case 'upi':
+      return 'UPI Deposit';
+    case 'imps':
+      return 'Bank Deposit';
+    case 'card':
+      return 'Card Deposit';
+    case 'crypto':
+      return 'USDC Deposit';
+  }
+}
+
 function formatInrPlain(amount: number): string {
   return `₹${amount.toLocaleString('en-IN', {
     minimumFractionDigits: 2,
@@ -93,12 +132,60 @@ function formatInrPlain(amount: number): string {
   })}`;
 }
 
+function formatDateTimeDDMMYYYY(ts: number): string {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '—';
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${dd}/${mm}/${yyyy} ${hh}:${min}`;
+}
+
+/** Authentic Indian UPI emblem badge inspired by real payment apps */
+const PaymentBrandBadge: React.FC<{ kind: 'upi' | 'bank' | 'card' | 'crypto' }> = ({ kind }) => {
+  if (kind === 'upi') {
+    return (
+      <div className="w-11 h-11 rounded-xl bg-[#F3F4F8] border border-white/10 flex items-center justify-center shrink-0 select-none">
+        <span className="inline-flex items-center font-display font-black italic text-[13px] tracking-tighter text-[#3D4350] leading-none">
+          UPI
+          <svg viewBox="0 0 10 12" className="w-2.5 h-3 ml-[1px]" aria-hidden="true">
+            <path d="M1 1L6 6L1 11" fill="none" stroke="#F58220" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+            <path d="M4.2 1L9.2 6L4.2 11" fill="none" stroke="#097939" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </span>
+      </div>
+    );
+  }
+  if (kind === 'bank') {
+    return (
+      <div className="w-11 h-11 rounded-xl bg-[#EFEBF9] border border-white/10 flex items-center justify-center shrink-0">
+        <Building2 className="w-5 h-5 text-[#6941C6]" />
+      </div>
+    );
+  }
+  if (kind === 'card') {
+    return (
+      <div className="w-11 h-11 rounded-xl bg-[#EBF3FF] border border-white/10 flex items-center justify-center shrink-0">
+        <CreditCard className="w-5 h-5 text-[#2563EB]" />
+      </div>
+    );
+  }
+  return (
+    <div className="w-11 h-11 rounded-xl bg-[#E8F8F0] border border-white/10 flex items-center justify-center shrink-0">
+      <Coins className="w-5 h-5 text-[#059669]" />
+    </div>
+  );
+};
+
 export const CashierModal: React.FC<CashierModalProps> = ({
   open,
   initialTab,
   wallet,
   paymentMethods,
   withdrawals,
+  depositHistory = [],
   isSignedIn,
   onClose,
   onDeposit,
@@ -110,6 +197,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
   onSignIn,
 }) => {
   const [tab, setTab] = useState<'withdraw' | 'deposit' | 'history'>(initialTab);
+  const [historySubTab, setHistorySubTab] = useState<'withdrawals' | 'deposits'>('withdrawals');
   const [selectedRail, setSelectedRail] = useState<PayoutRail>('bank_ach');
   const [selectedMethodId, setSelectedMethodId] = useState<string>('');
   const [showAddMethod, setShowAddMethod] = useState<boolean>(false);
@@ -262,16 +350,21 @@ export const CashierModal: React.FC<CashierModalProps> = ({
 
     setBusy(true);
     try {
-      await onDeposit(depositCheck.amount);
-      const refCode = `DP-${Date.now().toString(36).toUpperCase().slice(-6)}${Math.random()
-        .toString(36)
-        .toUpperCase()
-        .slice(2, 4)}`;
+      const rec = await onDeposit(depositCheck.amount, {
+        id: activeDepositSource.id,
+        label: activeDepositSource.label,
+      });
+      const refCode =
+        rec?.referenceCode ||
+        `DP-${Date.now().toString(36).toUpperCase().slice(-6)}${Math.random()
+          .toString(36)
+          .toUpperCase()
+          .slice(2, 4)}`;
       setDepositReceipt({
         amount: depositCheck.amount,
         method: activeDepositSource.label,
         ref: refCode,
-        time: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
+        time: formatDateTimeDDMMYYYY(Date.now()),
       });
       setFeedback({
         kind: 'success',
@@ -303,13 +396,15 @@ export const CashierModal: React.FC<CashierModalProps> = ({
     }
   };
 
+  const totalHistoryCount = withdrawals.length + depositHistory.length;
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="cashier-modal-title"
       data-testid="cashier-modal"
-      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-[2px] flex items-center justify-center p-2.5 sm:p-5"
+      className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-2.5 sm:p-5"
     >
       <div className="bg-[#0C131A] border border-[#1E2C3A] rounded-2xl max-w-xl w-full overflow-hidden shadow-[0_24px_80px_rgba(0,0,0,0.75)] flex flex-col max-h-[92vh] text-zinc-100">
         {/* Premium Top Header */}
@@ -385,7 +480,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
           </div>
 
           {/* Modern Segmented Tabs */}
-          <div className="px-4 sm:px-6 pt-4">
+          <div className="px-4 sm:px-6 pt-3.5">
             <div className="grid grid-cols-3 gap-1 p-1 bg-[#080E13] border border-[#1A2734] rounded-xl">
               <button
                 type="button"
@@ -431,7 +526,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                 }`}
               >
                 <ReceiptText className="w-3.5 h-3.5" />
-                <span>History ({withdrawals.length})</span>
+                <span>History ({totalHistoryCount})</span>
               </button>
             </div>
           </div>
@@ -500,11 +595,12 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                       type="button"
                       onClick={() => {
                         setDepositReceipt(null);
-                        setFeedback(null);
+                        setTab('history');
+                        setHistorySubTab('deposits');
                       }}
                       className="py-2.5 rounded-xl bg-[#182633] hover:bg-[#223445] text-white text-xs font-bold border border-[#253849]"
                     >
-                      Deposit Again
+                      View History
                     </button>
                     <button
                       type="button"
@@ -522,7 +618,6 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                     <div className="text-xs font-semibold text-[#B4C4D4]">Choose Payment Method</div>
                     <div className="grid grid-cols-2 gap-2">
                       {DEPOSIT_SOURCES.map((src) => {
-                        const Icon = src.icon;
                         const active = depositSource === src.id;
                         return (
                           <button
@@ -536,15 +631,19 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                             }`}
                           >
                             <div className="flex items-start justify-between gap-2">
-                              <div
-                                className={`w-8 h-8 rounded-lg flex items-center justify-center ${
-                                  active ? 'bg-[#1EE082]/15 text-[#1EE082]' : 'bg-[#16222E] text-[#8DA2B6]'
-                                }`}
-                              >
-                                <Icon className="w-4 h-4" />
-                              </div>
+                              <PaymentBrandBadge
+                                kind={
+                                  src.id === 'upi'
+                                    ? 'upi'
+                                    : src.id === 'imps'
+                                      ? 'bank'
+                                      : src.id === 'card'
+                                        ? 'card'
+                                        : 'crypto'
+                                }
+                              />
                               {active && (
-                                <span className="w-4 h-4 rounded-full bg-[#1EE082] text-[#04170E] flex items-center justify-center">
+                                <span className="w-5 h-5 rounded-full bg-[#1EE082] text-[#04170E] flex items-center justify-center shrink-0">
                                   <Check className="w-3 h-3 stroke-[3]" />
                                 </span>
                               )}
@@ -942,21 +1041,202 @@ export const CashierModal: React.FC<CashierModalProps> = ({
 
             {/* ===================== HISTORY / LEDGER TAB ===================== */}
             {tab === 'history' && (
-              <div className="space-y-4">
-                {/* Security PIN Card */}
+              <div className="space-y-3.5">
+                {/* Real Indian Payment App Sub-Tabs: Withdrawal History | Deposit History */}
+                <div className="grid grid-cols-2 border-b border-[#1E2C3A]">
+                  <button
+                    type="button"
+                    data-testid="history-subtab-withdrawals"
+                    onClick={() => setHistorySubTab('withdrawals')}
+                    className={`pb-2.5 pt-1 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 border-b-2 transition-colors ${
+                      historySubTab === 'withdrawals'
+                        ? 'border-[#1EE082] text-white'
+                        : 'border-transparent text-[#7D93A8] hover:text-zinc-200'
+                    }`}
+                  >
+                    <span
+                      className={`w-3.5 h-3 rounded-[3px] inline-block ${
+                        historySubTab === 'withdrawals' ? 'bg-[#1EE082]' : 'bg-[#425568]'
+                      }`}
+                    />
+                    <span>Withdrawal History</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="history-subtab-deposits"
+                    onClick={() => setHistorySubTab('deposits')}
+                    className={`pb-2.5 pt-1 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 border-b-2 transition-colors ${
+                      historySubTab === 'deposits'
+                        ? 'border-[#1EE082] text-white'
+                        : 'border-transparent text-[#7D93A8] hover:text-zinc-200'
+                    }`}
+                  >
+                    <Wallet
+                      className={`w-4 h-4 ${
+                        historySubTab === 'deposits' ? 'text-[#1EE082]' : 'text-[#647B92]'
+                      }`}
+                    />
+                    <span>Deposit History</span>
+                  </button>
+                </div>
+
+                {/* Withdrawal History Cards matching Reference Screenshot */}
+                {historySubTab === 'withdrawals' && (
+                  withdrawals.length === 0 ? (
+                    <div className="bg-[#0F1720] border border-dashed border-[#233546] rounded-2xl py-10 px-4 text-center space-y-2">
+                      <ReceiptText className="w-7 h-7 text-[#4D657C] mx-auto" />
+                      <div className="text-xs font-semibold text-[#A9B9C9]">No withdrawals yet</div>
+                      <p className="text-[11px] text-[#748A9F] max-w-xs mx-auto">
+                        Your UPI, Bank IMPS, Card, and USDC withdrawals will appear here with real status badges.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5" data-testid="withdrawal-ledger-list">
+                      {withdrawals.map((wd) => {
+                        const isSuccess = wd.status === 'completed';
+                        const isFailed = wd.status === 'cancelled';
+                        const badgeKind =
+                          wd.rail === 'paypal'
+                            ? 'upi'
+                            : wd.rail === 'bank_ach'
+                              ? 'bank'
+                              : wd.rail === 'card_direct'
+                                ? 'card'
+                                : 'crypto';
+                        const statusLabel = isSuccess
+                          ? 'SUCCESS'
+                          : isFailed
+                            ? 'FAILED'
+                            : 'PENDING';
+                        const statusClasses = isSuccess
+                          ? 'bg-[#12B76A] text-white'
+                          : isFailed
+                            ? 'bg-[#E53935] text-white'
+                            : 'bg-[#D97706] text-white';
+
+                        return (
+                          <div
+                            key={wd.id}
+                            className="bg-[#111B24] border border-[#223140] rounded-2xl px-3.5 py-3 flex items-center justify-between gap-3"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <PaymentBrandBadge kind={badgeKind} />
+                              <div className="min-w-0">
+                                <div className="text-[13px] sm:text-sm font-bold text-white truncate">
+                                  {getWithdrawalTitle(wd.rail)}
+                                </div>
+                                <div className="text-[11px] font-mono-tabular text-[#8A9FB5] mt-0.5 truncate">
+                                  {formatDateTimeDDMMYYYY(wd.createdAt)}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-col items-end gap-1.5 shrink-0">
+                              <div className="font-mono-tabular text-sm sm:text-[15px] font-extrabold text-[#F04438]">
+                                -{formatInrPlain(wd.netAmount)}
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                {(wd.status === 'processing' || wd.status === 'pending_review') && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void onCancelWithdrawal(wd.id)}
+                                    className="px-2 py-0.5 rounded-md bg-[#1C2A38] hover:bg-rose-600/80 text-[10px] font-bold text-zinc-200 hover:text-white border border-[#2C3F52] transition-colors"
+                                  >
+                                    Cancel
+                                  </button>
+                                )}
+                                <span
+                                  className={`inline-flex items-center justify-center px-3 py-0.5 rounded-md text-[10px] font-extrabold tracking-wider uppercase ${statusClasses}`}
+                                >
+                                  {statusLabel}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )
+                )}
+
+                {/* Deposit History Cards matching Reference Screenshot */}
+                {historySubTab === 'deposits' && (
+                  depositHistory.length === 0 ? (
+                    <div className="bg-[#0F1720] border border-dashed border-[#233546] rounded-2xl py-10 px-4 text-center space-y-2">
+                      <Wallet className="w-7 h-7 text-[#4D657C] mx-auto" />
+                      <div className="text-xs font-semibold text-[#A9B9C9]">No deposits yet</div>
+                      <p className="text-[11px] text-[#748A9F] max-w-xs mx-auto">
+                        Every completed UPI, Bank, Card, and USDC deposit will be logged here.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5" data-testid="deposit-ledger-list">
+                      {depositHistory.map((dep) => {
+                        const isSuccess = dep.status === 'success';
+                        const badgeKind =
+                          dep.methodId === 'upi'
+                            ? 'upi'
+                            : dep.methodId === 'imps'
+                              ? 'bank'
+                              : dep.methodId === 'card'
+                                ? 'card'
+                                : 'crypto';
+                        return (
+                          <div
+                            key={dep.id}
+                            className="bg-[#111B24] border border-[#223140] rounded-2xl px-3.5 py-3 flex items-center justify-between gap-3"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <PaymentBrandBadge kind={badgeKind} />
+                              <div className="min-w-0">
+                                <div className="text-[13px] sm:text-sm font-bold text-white truncate">
+                                  {getDepositTitle(dep.methodId)}
+                                </div>
+                                <div className="text-[11px] font-mono-tabular text-[#8A9FB5] mt-0.5 truncate">
+                                  {formatDateTimeDDMMYYYY(dep.createdAt)}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-col items-end gap-1.5 shrink-0">
+                              <div
+                                className={`font-mono-tabular text-sm sm:text-[15px] font-extrabold ${
+                                  isSuccess ? 'text-[#1EE082]' : 'text-[#F04438]'
+                                }`}
+                              >
+                                {isSuccess ? `+${formatInrPlain(dep.amount)}` : formatInrPlain(dep.amount)}
+                              </div>
+                              <span
+                                className={`inline-flex items-center justify-center px-3 py-0.5 rounded-md text-[10px] font-extrabold tracking-wider uppercase ${
+                                  isSuccess ? 'bg-[#12B76A] text-white' : 'bg-[#E53935] text-white'
+                                }`}
+                              >
+                                {isSuccess ? 'SUCCESS' : 'FAILED'}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )
+                )}
+
+                {/* Security PIN Card cleanly below history list */}
                 <form
                   onSubmit={handlePinSave}
-                  className="bg-[#0F1720] border border-[#1C2A37] rounded-xl p-4 flex flex-wrap items-end justify-between gap-3"
+                  className="bg-[#0F1720] border border-[#1C2A37] rounded-xl p-3.5 flex flex-wrap items-end justify-between gap-3 mt-2"
                 >
-                  <div className="flex-1 min-w-[200px]">
+                  <div className="flex-1 min-w-[180px]">
                     <label
                       htmlFor="update-pin-input"
-                      className="flex items-center gap-1.5 text-xs font-semibold text-[#B4C4D4] mb-1.5"
+                      className="flex items-center gap-1.5 text-[11px] font-semibold text-[#B4C4D4] mb-1.5"
                     >
-                      <Lock className="w-3.5 h-3.5 text-amber-400" />
-                      <span>{wallet.hasPin ? 'Update Withdrawal PIN' : 'Set Withdrawal PIN (4–6 Digits)'}</span>
+                      <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span className="whitespace-nowrap">
+                        {wallet.hasPin ? 'Update Withdrawal PIN' : 'Set Withdrawal PIN'}
+                      </span>
                     </label>
-                    <div className="flex items-center bg-[#090F15] border border-[#223242] focus-within:border-[#1EE082] rounded-lg px-3 py-2 gap-2">
+                    <div className="flex items-center bg-[#090F15] border border-[#223242] focus-within:border-[#1EE082] rounded-lg px-3 py-1.5 gap-2">
                       <input
                         id="update-pin-input"
                         type={showNewPin ? 'text' : 'password'}
@@ -980,92 +1260,11 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                   <button
                     type="submit"
                     disabled={busy}
-                    className="px-4 py-2 bg-[#1EE082] hover:bg-[#17CC74] text-[#051810] text-xs font-extrabold rounded-lg transition-colors"
+                    className="px-4 py-1.5 bg-[#1EE082] hover:bg-[#17CC74] text-[#051810] text-xs font-extrabold rounded-lg transition-colors"
                   >
                     Save PIN
                   </button>
                 </form>
-
-                {/* Withdrawal Transactions */}
-                {withdrawals.length === 0 ? (
-                  <div className="bg-[#0F1720] border border-dashed border-[#233546] rounded-xl py-10 px-4 text-center space-y-2">
-                    <ReceiptText className="w-7 h-7 text-[#4D657C] mx-auto" />
-                    <div className="text-xs font-semibold text-[#A9B9C9]">No withdrawals yet</div>
-                    <p className="text-[11px] text-[#748A9F] max-w-xs mx-auto">
-                      Your submitted payouts appear here with live escrow status and reference codes.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="space-y-2" data-testid="withdrawal-ledger-list">
-                    {withdrawals.map((wd) => {
-                      const isDone = wd.status === 'completed';
-                      const isCancelled = wd.status === 'cancelled';
-                      const StatusIcon = isDone ? CheckCircle2 : isCancelled ? XCircle : Clock;
-                      return (
-                        <div
-                          key={wd.id}
-                          className="bg-[#0F1720] border border-[#1C2A37] rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3"
-                        >
-                          <div className="flex items-start gap-3 min-w-0">
-                            <div
-                              className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
-                                isDone
-                                  ? 'bg-[#1EE082]/12 text-[#1EE082]'
-                                  : isCancelled
-                                    ? 'bg-zinc-700/30 text-zinc-400'
-                                    : 'bg-amber-500/12 text-amber-400'
-                              }`}
-                            >
-                              <StatusIcon className="w-4 h-4" />
-                            </div>
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="font-mono-tabular text-xs font-bold text-white">
-                                  {wd.referenceCode}
-                                </span>
-                                <span className="text-[#4B6177]">·</span>
-                                <span className="text-[11px] text-[#A2B6C9]">
-                                  {WITHDRAWAL_RAILS[wd.rail]?.shortName || wd.rail}
-                                </span>
-                              </div>
-                              <div className="text-[11px] font-mono-tabular text-[#7A91A8] mt-0.5 truncate">
-                                {wd.destinationMasked} · Fee {formatInrPlain(wd.fee)}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-3 ml-auto">
-                            <div className="text-right">
-                              <div className="font-mono-tabular text-sm font-extrabold text-[#1EE082]">
-                                {formatInrPlain(wd.netAmount)}
-                              </div>
-                              <div
-                                className={`text-[10px] font-bold uppercase tracking-wide ${
-                                  isDone
-                                    ? 'text-[#1EE082]'
-                                    : isCancelled
-                                      ? 'text-zinc-500'
-                                      : 'text-amber-400'
-                                }`}
-                              >
-                                {wd.status === 'processing' ? 'Clearing' : wd.status}
-                              </div>
-                            </div>
-                            {(wd.status === 'processing' || wd.status === 'pending_review') && (
-                              <button
-                                type="button"
-                                onClick={() => void onCancelWithdrawal(wd.id)}
-                                className="px-2.5 py-1.5 bg-[#192735] hover:bg-rose-600/80 text-zinc-200 hover:text-white border border-[#283B4E] rounded-lg text-[11px] font-bold transition-colors"
-                              >
-                                Cancel
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
               </div>
             )}
           </div>

@@ -5,7 +5,7 @@ import { AccountInfoModal } from './components/AccountInfoModal';
 import { AccountMenuDrawer, type AccountSection } from './components/AccountMenuDrawer';
 import { AviatorCanvas } from './components/AviatorCanvas';
 import { BettingPanel } from './components/BettingPanel';
-import { CashierModal } from './components/CashierModal';
+import { CashierModal, type DepositRecord } from './components/CashierModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LiveBetsFeed } from './components/LiveBetsFeed';
 import { ProvablyFairModal } from './components/ProvablyFairModal';
@@ -105,6 +105,18 @@ function AviatorDeckApp() {
   const [wallet, setWallet] = useState<WalletSummary>(DEFAULT_WALLET);
   const [paymentMethods, setPaymentMethods] = useState<SavedPaymentMethod[]>([]);
   const [withdrawals, setWithdrawals] = useState<WithdrawalRecord[]>([]);
+  const [depositHistory, setDepositHistory] = useState<DepositRecord[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('aerovault_deposits_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed as DepositRecord[];
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return [];
+  });
 
   const [queuedBets, setQueuedBets] = useState<{
     0: { amount: number; autoCashout: number | null } | null;
@@ -468,7 +480,10 @@ function AviatorDeckApp() {
     return { 0: slot0, 1: slot1 };
   }, [liveBets, activeAccountKey]);
 
-  const handleDeposit = async (amount: number) => {
+  const handleDeposit = async (
+    amount: number,
+    method?: { id: 'upi' | 'imps' | 'card' | 'crypto'; label: string }
+  ): Promise<DepositRecord> => {
     const res = await fetch('/api/cashier/deposit', {
       method: 'POST',
       headers: {
@@ -483,6 +498,28 @@ function AviatorDeckApp() {
     if (firebaseUser) {
       await syncWalletBalanceToFirestore(firebaseUser.uid, data.wallet);
     }
+    const rec: DepositRecord = {
+      id: `dep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      referenceCode: `DP-${Date.now().toString(36).toUpperCase().slice(-6)}${Math.random()
+        .toString(36)
+        .toUpperCase()
+        .slice(2, 4)}`,
+      amount,
+      methodId: method?.id ?? 'upi',
+      methodLabel: method?.label ?? 'UPI Instant',
+      status: 'success',
+      createdAt: Date.now(),
+    };
+    setDepositHistory((prev) => {
+      const next = [rec, ...prev].slice(0, 50);
+      try {
+        window.localStorage.setItem('aerovault_deposits_v1', JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+    return rec;
   };
 
   const handleAddPaymentMethod = async (payload: {
@@ -827,6 +864,7 @@ function AviatorDeckApp() {
         wallet={wallet}
         paymentMethods={paymentMethods}
         withdrawals={withdrawals}
+        depositHistory={depositHistory}
         isSignedIn={Boolean(firebaseUser)}
         onClose={() => setCashierOpen(false)}
         onDeposit={handleDeposit}
