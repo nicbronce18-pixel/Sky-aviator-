@@ -626,7 +626,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                       <label htmlFor="deposit-amount-input" className="text-xs font-semibold text-[#B4C4D4]">
                         Enter Deposit Amount
                       </label>
-                      <span className="text-[11px] text-[#7E95AB]">Min ₹10 · Max ₹25,000</span>
+                      <span className="text-[11px] text-[#7E95AB]">Min ₹100 · Max ₹25,000</span>
                     </div>
                     <div className="flex items-center bg-[#090F15] border border-[#223242] focus-within:border-[#E51937] rounded-xl px-4 py-3 gap-2 transition-colors">
                       <span className="text-2xl font-extrabold text-[#FF4D67] select-none">₹</span>
@@ -634,7 +634,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                         id="deposit-amount-input"
                         type="number"
                         step="1"
-                        min="10"
+                        min="100"
                         max="25000"
                         value={depositAmount}
                         onChange={(e) => setDepositAmount(e.target.value)}

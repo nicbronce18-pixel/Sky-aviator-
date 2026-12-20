@@ -1,6 +1,9 @@
 export type BoosterProfile = 'turbo' | 'balanced' | 'eco';
 export type PingHealth = 'optimal' | 'moderate' | 'high_jitter';
 export type ThermalState = 'cool' | 'warm' | 'throttled';
+export type PlatformBridgeKind = 'android_game_mode' | 'ios_game_mode' | 'web_fallback';
+export type MemoryStatus = 'optimal' | 'reclaimed' | 'pressure' | 'restricted';
+export type WsTrafficHealth = 'realtime' | 'buffered' | 'reconnecting';
 
 export interface DeviceCapabilities {
   cpuCores: number;
@@ -22,15 +25,38 @@ export interface BatterySnapshot {
   charging: boolean;
 }
 
+export interface EffectsBudget {
+  particleDensity: number; // 0..1
+  sunburstRayCount: number;
+  enableGlow: boolean;
+  enableBlur: boolean;
+}
+
+export interface MemoryHealthSnapshot {
+  status: MemoryStatus;
+  usedHeapMb: number | null;
+  heapLimitMb: number | null;
+  utilization: number | null; // 0..1
+}
+
+export interface WsTrafficSnapshot {
+  health: WsTrafficHealth;
+  bufferedBytes: number;
+  reconnecting: boolean;
+  reconnectCount: number;
+}
+
 export interface RenderAllocation {
   profile: BoosterProfile;
   thermalState: ThermalState;
   targetDpr: number;
   targetFps: 30 | 60 | 90 | 120;
+  frameIntervalMs: number;
   sunburstRayCount: number;
   workerThreads: number;
   clockDriftFactor: number;
   hardSnapThresholdMs: number;
+  effects: EffectsBudget;
 }
 
 export function createInitialPingState(): PingSampleState {
@@ -106,6 +132,109 @@ export function classifyThermalState(
   return 'cool';
 }
 
+export function computeEffectsBudget(
+  thermalState: ThermalState,
+  profile: BoosterProfile
+): EffectsBudget {
+  if (thermalState === 'throttled') {
+    return {
+      particleDensity: 0.35,
+      sunburstRayCount: 10,
+      enableGlow: false,
+      enableBlur: false,
+    };
+  }
+  if (thermalState === 'warm' || profile === 'eco') {
+    return {
+      particleDensity: 0.65,
+      sunburstRayCount: 12,
+      enableGlow: false,
+      enableBlur: false,
+    };
+  }
+  if (profile === 'turbo') {
+    return {
+      particleDensity: 1,
+      sunburstRayCount: 24,
+      enableGlow: true,
+      enableBlur: true,
+    };
+  }
+  return {
+    particleDensity: 0.85,
+    sunburstRayCount: 20,
+    enableGlow: true,
+    enableBlur: true,
+  };
+}
+
+export function resolveFrameIntervalMs(targetFps: 30 | 60 | 90 | 120): number {
+  // Only enforce explicit frame pacing when throttling to 30fps to conserve battery/heat;
+  // higher targets ride the display's native vsync refresh cadence without software stalls.
+  if (targetFps <= 30) {
+    return Math.round((1000 / 30) * 10) / 10;
+  }
+  return 0;
+}
+
+export function computeMemoryHealth(
+  usedHeapBytes: number | null,
+  heapLimitBytes: number | null,
+  justReclaimed = false
+): MemoryHealthSnapshot {
+  if (
+    typeof usedHeapBytes !== 'number' ||
+    typeof heapLimitBytes !== 'number' ||
+    !Number.isFinite(usedHeapBytes) ||
+    !Number.isFinite(heapLimitBytes) ||
+    heapLimitBytes <= 0
+  ) {
+    return {
+      status: justReclaimed ? 'reclaimed' : 'restricted',
+      usedHeapMb: null,
+      heapLimitMb: null,
+      utilization: null,
+    };
+  }
+
+  const usedMb = Math.round((usedHeapBytes / (1024 * 1024)) * 10) / 10;
+  const limitMb = Math.round((heapLimitBytes / (1024 * 1024)) * 10) / 10;
+  const utilization = Math.min(1, Math.max(0, Math.round((usedHeapBytes / heapLimitBytes) * 1000) / 1000));
+
+  let status: MemoryStatus = justReclaimed ? 'reclaimed' : 'optimal';
+  if (utilization >= 0.82) {
+    status = 'pressure';
+  }
+
+  return {
+    status,
+    usedHeapMb: usedMb,
+    heapLimitMb: limitMb,
+    utilization,
+  };
+}
+
+export function classifyWsTraffic(
+  bufferedBytes: number,
+  reconnecting: boolean,
+  reconnectCount: number
+): WsTrafficSnapshot {
+  const safeBytes = Math.max(0, Math.floor(bufferedBytes || 0));
+  const safeReconnects = Math.max(0, Math.floor(reconnectCount || 0));
+  let health: WsTrafficHealth = 'realtime';
+  if (reconnecting) {
+    health = 'reconnecting';
+  } else if (safeBytes > 4096) {
+    health = 'buffered';
+  }
+  return {
+    health,
+    bufferedBytes: safeBytes,
+    reconnecting,
+    reconnectCount: safeReconnects,
+  };
+}
+
 export function allocateRenderProfile(
   caps: DeviceCapabilities,
   thermalState: ThermalState,
@@ -129,21 +258,19 @@ export function allocateRenderProfile(
 
   let targetDpr = Math.min(rawDpr, 1.5);
   let targetFps: 30 | 60 | 90 | 120 = 60;
-  let sunburstRayCount = 20;
   let workerThreads = Math.max(1, Math.min(4, Math.floor(cores / 2)));
 
   if (profile === 'turbo') {
     targetDpr = Math.min(rawDpr, 2);
     targetFps = cores >= 8 ? 120 : 90;
-    sunburstRayCount = 24;
     workerThreads = Math.max(2, Math.min(6, cores - 2));
   } else if (profile === 'eco') {
     targetDpr = 1;
     targetFps = thermalState === 'throttled' ? 30 : 60;
-    sunburstRayCount = 12;
     workerThreads = 1;
   }
 
+  const effects = computeEffectsBudget(thermalState, profile);
   const hardSnapThresholdMs =
     ping.health === 'high_jitter' ? 620 : ping.health === 'moderate' ? 480 : 380;
 
@@ -152,9 +279,11 @@ export function allocateRenderProfile(
     thermalState,
     targetDpr: Math.round(targetDpr * 100) / 100,
     targetFps,
-    sunburstRayCount,
+    frameIntervalMs: resolveFrameIntervalMs(targetFps),
+    sunburstRayCount: effects.sunburstRayCount,
     workerThreads,
     clockDriftFactor: computeClockDriftFactor(ping),
     hardSnapThresholdMs,
+    effects,
   };
 }

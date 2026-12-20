@@ -113,6 +113,25 @@ export interface SettledBetRecord {
   createdAt: number;
 }
 
+export type InboxMessageCategory = 'withdrawal' | 'deposit' | 'issue' | 'system';
+
+export type InboxMessageDirection = 'incoming' | 'outgoing';
+
+export type InboxMessageSeverity = 'info' | 'success' | 'warning' | 'error';
+
+export interface InboxMessage {
+  id: string;
+  category: InboxMessageCategory;
+  direction: InboxMessageDirection;
+  title: string;
+  body: string;
+  referenceId?: string | null;
+  statusTag?: string | null;
+  severity: InboxMessageSeverity;
+  read: boolean;
+  createdAt: number;
+}
+
 export interface WalletSummary {
   balance: number;
   lockedBalance: number;
@@ -182,7 +201,55 @@ export type ServerWsMessage =
       depositRequest: QrDepositRequestRecord;
     }
   | {
+      type: 'message:new';
+      message: InboxMessage;
+    }
+  | {
+      type: 'messages:sync';
+      messages: InboxMessage[];
+    }
+  | {
       type: 'error';
       code: string;
       message: string;
     };
+
+export type WalletTransactionKind =
+  | 'deposit_verified'
+  | 'withdrawal_request'
+  | 'withdrawal_approved'
+  | 'withdrawal_rejected'
+  | 'withdrawal_cancelled'
+  | 'bet_placed'
+  | 'bet_cancelled'
+  | 'bet_win';
+
+export interface WalletTransaction {
+  id: string;
+  accountKey: string;
+  displayName: string;
+  kind: WalletTransactionKind;
+  amount: number;
+  balanceBefore: number;
+  balanceAfter: number;
+  referenceId: string | null;
+  note: string;
+  actor: 'system' | 'user' | 'sms_webhook' | 'admin';
+  createdAt: number;
+}
+
+export interface AdminOverview {
+  totalUsers: number;
+  totalDepositsAmount: number;
+  pendingDepositsCount: number;
+  approvedDepositsCount: number;
+  rejectedDepositsCount: number;
+  pendingWithdrawalsCount: number;
+  approvedWithdrawalsCount: number;
+  rejectedWithdrawalsCount: number;
+  totalWithdrawnAmount: number;
+  smsCreditsCount: number;
+  openTicketsCount: number;
+  transactionsCount: number;
+}
+

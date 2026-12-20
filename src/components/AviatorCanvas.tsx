@@ -22,6 +22,7 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
   const progressBarRef = useRef<HTMLDivElement | null>(null);
   const propellerWrapRef = useRef<HTMLDivElement | null>(null);
   const progressWrapRef = useRef<HTMLDivElement | null>(null);
+  const liveCountPillRef = useRef<HTMLDivElement | null>(null);
 
   const roundRef = useRef<PublicRoundState>(round);
   const boosterRef = useRef(gameBooster.getSnapshot());
@@ -101,9 +102,15 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
         dpr = nextDpr;
         applySize();
       }
+      if (liveCountPillRef.current) {
+        liveCountPillRef.current.style.backdropFilter = snap.allocation.effects.enableBlur
+          ? 'blur(4px)'
+          : 'none';
+      }
     });
 
     let rafId = 0;
+    let lastDrawTimestamp = 0;
 
     // Authentic Spribe Aviator propeller plane silhouette:
     // crimson-red hull & outlines, dark shaded cutouts, cockpit, swept wings,
@@ -122,8 +129,8 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
       const scale = Math.min(1.12, Math.max(0.86, width / 680));
       ctx.scale(scale, scale);
 
-      // Subtle red aura behind aircraft during flight
-      if (flying) {
+      // Subtle red aura behind aircraft during flight (disabled under thermal/eco throttling)
+      if (flying && boosterRef.current.allocation.effects.enableGlow) {
         const glow = ctx.createRadialGradient(0, -10, 4, 0, -10, 56);
         glow.addColorStop(0, 'rgba(229, 25, 55, 0.32)');
         glow.addColorStop(0.6, 'rgba(229, 25, 55, 0.10)');
@@ -298,6 +305,13 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
         rafId = requestAnimationFrame(renderFrame);
         return;
       }
+      const frameIntervalMs = boosterRef.current.allocation.frameIntervalMs;
+      if (frameIntervalMs > 0 && lastDrawTimestamp > 0 && now - lastDrawTimestamp < frameIntervalMs) {
+        rafId = requestAnimationFrame(renderFrame);
+        return;
+      }
+      lastDrawTimestamp = now;
+
       const r = roundRef.current;
       const rawDtMs = now - prevFrameTimeRef.current;
       const dtSec = Math.min(0.05, Math.max(0.001, rawDtMs / 1000));
@@ -312,20 +326,22 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
       ctx.fillStyle = '#07080A';
       ctx.fillRect(0, 0, width, height);
 
-      // Signature purple/violet radial ambient glow behind the sunburst & multiplier
-      const violetGlow = ctx.createRadialGradient(
-        width * 0.5,
-        height * 0.48,
-        12,
-        width * 0.5,
-        height * 0.48,
-        Math.max(width, height) * 0.52
-      );
-      violetGlow.addColorStop(0, 'rgba(139, 92, 246, 0.26)');
-      violetGlow.addColorStop(0.45, 'rgba(109, 40, 217, 0.13)');
-      violetGlow.addColorStop(1, 'rgba(7, 8, 10, 0)');
-      ctx.fillStyle = violetGlow;
-      ctx.fillRect(0, 0, width, height);
+      // Signature purple/violet radial ambient glow (skipped under thermal throttling to cut GPU fill-rate)
+      if (boosterRef.current.allocation.effects.enableGlow) {
+        const violetGlow = ctx.createRadialGradient(
+          width * 0.5,
+          height * 0.48,
+          12,
+          width * 0.5,
+          height * 0.48,
+          Math.max(width, height) * 0.52
+        );
+        violetGlow.addColorStop(0, 'rgba(139, 92, 246, 0.26)');
+        violetGlow.addColorStop(0.45, 'rgba(109, 40, 217, 0.13)');
+        violetGlow.addColorStop(1, 'rgba(7, 8, 10, 0)');
+        ctx.fillStyle = violetGlow;
+        ctx.fillRect(0, 0, width, height);
+      }
 
       let displayMult = r.multiplier;
       let displayElapsed = r.elapsedMs;
@@ -701,8 +717,9 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
 
         {/* Bottom-Right Overlapping Live Players Pill matching reference */}
         <div
+          ref={liveCountPillRef}
           data-testid="canvas-live-count"
-          className="pointer-events-none absolute bottom-3 right-3 bg-black/65 backdrop-blur-sm border border-white/10 rounded-full px-2 py-0.5 flex items-center gap-1.5"
+          className="pointer-events-none absolute bottom-3 right-3 bg-black/65 border border-white/10 rounded-full px-2 py-0.5 flex items-center gap-1.5"
         >
           <div className="flex items-center -space-x-1.5">
             {STACK_AVATARS.map((src, idx) => (

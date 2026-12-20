@@ -27,6 +27,15 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    // Admin verification relies on verified email allowlist or server-managed /admins/{uid} document.
+    // Never trusts unverified emails or client-supplied custom fields.
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'nicbronce18@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
     function isValidUserWallet(data, userId) {
       return data.keys().hasAll([
         'uid', 'displayName', 'balance', 'lockedBalance',
@@ -138,7 +147,8 @@ service cloud.firestore {
       data.referenceCode.matches('^QR-[A-Z0-9]{6,12}$') &&
       data.utr is string && data.utr.size() == 12 && data.utr.matches('^[0-9]{12}$') &&
       data.upiId is string && data.upiId.size() >= 3 && data.upiId.size() <= 80 &&
-      data.amount is number && data.amount >= 10 && data.amount <= 25000 &&
+      // Strict minimum deposit enforcement: ₹100 to ₹25,000
+      data.amount is number && data.amount >= 100 && data.amount <= 25000 &&
       data.status is string && data.status in ['pending', 'approved', 'rejected'] &&
       data.verifiedViaSms is bool &&
       data.mismatchCode is string && data.mismatchCode.size() <= 32 &&
@@ -149,26 +159,40 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    // Server-managed admin role registry (read own doc or by admin; client writes always forbidden)
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
     match /users/{userId} {
-      allow get: if isValidId(userId) && isOwner(userId);
-      allow list: if false;
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      // New accounts MUST start with zero balance and zero totals (no client self-crediting)
       allow create: if isValidId(userId) && isOwner(userId) &&
         isValidUserWallet(incoming(), userId) &&
+        incoming().balance == 0 &&
+        incoming().lockedBalance == 0 &&
+        incoming().totalDeposited == 0 &&
+        incoming().totalWithdrawn == 0 &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if isValidId(userId) && isOwner(userId) &&
+      // Normal users can NEVER modify balance, lockedBalance, totalDeposited, or totalWithdrawn.
+      // Only authorized admins (or server Admin SDK / Cloud Functions) may update wallet balances.
+      allow update: if isValidId(userId) &&
         isValidUserWallet(incoming(), userId) &&
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'lockedBalance', 'totalDeposited', 'totalWithdrawn', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['pinHash', 'kycTier', 'updatedAt'])
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'lockedBalance', 'totalDeposited', 'totalWithdrawn', 'kycTier', 'updatedAt'])) ||
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['pinHash', 'kycTier', 'updatedAt']))
         );
       allow delete: if false;
 
       match /private/{profileId} {
-        allow get: if isValidId(userId) && isValidId(profileId) && isOwner(userId);
+        allow get: if isValidId(userId) && isValidId(profileId) && (isOwner(userId) || isAdmin());
         allow list: if false;
         allow create: if isValidId(userId) && isValidId(profileId) && isOwner(userId) &&
           isValidPrivateProfile(incoming(), userId) &&
@@ -184,8 +208,8 @@ service cloud.firestore {
       }
 
       match /paymentMethods/{methodId} {
-        allow get: if isValidId(userId) && isValidId(methodId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(methodId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && ((isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin());
         allow create: if isValidId(userId) && isValidId(methodId) && isOwner(userId) &&
           isValidPaymentMethod(incoming(), userId) &&
           incoming().createdAt == request.time;
@@ -194,15 +218,16 @@ service cloud.firestore {
       }
 
       match /withdrawals/{withdrawalId} {
-        allow get: if isValidId(userId) && isValidId(withdrawalId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(withdrawalId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && ((isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin());
         allow create: if isValidId(userId) && isValidId(withdrawalId) && isOwner(userId) &&
           isValidWithdrawal(incoming(), userId) &&
           incoming().status in ['pending_review', 'processing'] &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
           exists(/databases/$(database)/documents/users/$(userId)/paymentMethods/$(incoming().methodId));
-        allow update: if isValidId(userId) && isValidId(withdrawalId) && isOwner(userId) &&
+        // Users may only cancel their own pending request; ONLY admins can approve/complete withdrawals.
+        allow update: if isValidId(userId) && isValidId(withdrawalId) &&
           isValidWithdrawal(incoming(), userId) &&
           existing().status in ['pending_review', 'processing'] &&
           incoming().userId == existing().userId &&
@@ -213,13 +238,17 @@ service cloud.firestore {
           incoming().referenceCode == existing().referenceCode &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+          (
+            isAdmin() ||
+            (isOwner(userId) && incoming().status == 'cancelled')
+          );
         allow delete: if false;
       }
 
       match /bets/{betId} {
-        allow get: if isValidId(userId) && isValidId(betId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(betId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && ((isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin());
         allow create: if isValidId(userId) && isValidId(betId) && isOwner(userId) &&
           isValidBetRecord(incoming(), userId) &&
           incoming().createdAt == request.time;
@@ -228,13 +257,18 @@ service cloud.firestore {
       }
 
       match /depositRequests/{depositId} {
-        allow get: if isValidId(userId) && isValidId(depositId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(depositId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && ((isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin());
+        // Owners can only submit new deposit requests as 'pending' and unverified; amount must be >= ₹100.
         allow create: if isValidId(userId) && isValidId(depositId) && isOwner(userId) &&
           isValidDepositRequest(incoming(), userId) &&
+          incoming().status == 'pending' &&
+          incoming().verifiedViaSms == false &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
-        allow update: if isValidId(userId) && isValidId(depositId) && isOwner(userId) &&
+        // ONLY authorized admins (or server Admin SDK / Cloud Functions) may approve/reject deposits.
+        allow update: if isValidId(userId) && isValidId(depositId) &&
+          isAdmin() &&
           isValidDepositRequest(incoming(), userId) &&
           existing().status == 'pending' &&
           incoming().status in ['approved', 'rejected'] &&

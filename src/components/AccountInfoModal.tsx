@@ -28,8 +28,14 @@ import {
   buildShareMessage,
   generateReferralCode,
 } from '../shared/referralLogic';
-import type { SettledBetRecord, WalletSummary } from '../shared/types';
+import type {
+  InboxMessage,
+  InboxMessageCategory,
+  SettledBetRecord,
+  WalletSummary,
+} from '../shared/types';
 import type { AccountSection } from './AccountMenuDrawer';
+import { MessagesInbox } from './MessagesInbox';
 
 interface ReferralEntry {
   id: string;
@@ -46,6 +52,13 @@ interface AccountInfoModalProps {
   referredBy?: string | null;
   referredCount?: number;
   recentReferrals?: ReferralEntry[];
+  messages: InboxMessage[];
+  onSendMessage: (payload: {
+    category: InboxMessageCategory;
+    body: string;
+    referenceId?: string;
+  }) => Promise<void>;
+  onMarkMessagesRead: () => void;
   onClose: () => void;
   onSignIn: () => void;
   onSignOut: () => void;
@@ -77,6 +90,9 @@ export function AccountInfoModal({
   referredBy = null,
   referredCount = 0,
   recentReferrals = [],
+  messages,
+  onSendMessage,
+  onMarkMessagesRead,
   onClose,
   onSignIn,
   onSignOut,
@@ -419,19 +435,19 @@ export function AccountInfoModal({
           )}
 
           {section === 'messages' && (
-            <div className="space-y-2.5">
-              <div className="bg-[#15202B] border border-[#E51937]/35 rounded-xl p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-bold text-white">Welcome aboard Aviator</span>
-                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-[#E51937] text-white">
-                    New
-                  </span>
-                </div>
-                <p className="text-xs text-[#9FB0C2] mt-1.5 leading-relaxed">
-                  Your live INR flight deck, dual betting controls, custom sound effects, and provably fair verification are active. Sign in with Google anytime to sync your wallet and history across devices.
-                </p>
-              </div>
-            </div>
+            <MessagesInbox
+              messages={messages}
+              onSendMessage={onSendMessage}
+              onMarkAllRead={onMarkMessagesRead}
+              onOpenDeposit={() => {
+                onClose();
+                onOpenDeposit();
+              }}
+              onOpenWithdraw={() => {
+                onClose();
+                onOpenWithdraw();
+              }}
+            />
           )}
 
           {section === 'referrals' && (

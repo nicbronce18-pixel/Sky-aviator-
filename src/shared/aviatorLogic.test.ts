@@ -148,7 +148,10 @@ test('validateWithdrawalDestination masks sensitive identifiers and rejects malf
 
 test('validateDepositAmount, PIN format, hashing, and reference code format', async () => {
   assert.equal(validateDepositAmount(5).valid, false);
+  assert.equal(validateDepositAmount(50).valid, false);
+  assert.equal(validateDepositAmount(99.99).valid, false);
   assert.equal(validateDepositAmount(100).valid, true);
+  assert.equal(validateDepositAmount(25001).valid, false);
   assert.equal(isValidPinFormat('1234'), true);
   assert.equal(isValidPinFormat('12a4'), false);
 

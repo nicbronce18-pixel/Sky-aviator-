@@ -59,9 +59,9 @@ export async function ensureUserWalletDocs(user: User): Promise<{
     const initialWallet = {
       uid,
       displayName,
-      balance: 3000,
+      balance: 0,
       lockedBalance: 0,
-      totalDeposited: 3000,
+      totalDeposited: 0,
       totalWithdrawn: 0,
       kycTier: 'standard',
       pinHash: '',
@@ -81,9 +81,9 @@ export async function ensureUserWalletDocs(user: User): Promise<{
 
     return {
       wallet: {
-        balance: 3000,
+        balance: 0,
         lockedBalance: 0,
-        totalDeposited: 3000,
+        totalDeposited: 0,
         totalWithdrawn: 0,
         hasPin: false,
         kycTier: 'standard',
@@ -109,6 +109,11 @@ export async function syncWalletBalanceToFirestore(
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
+    // Hardened Firestore rules block direct client-side balance writes by non-admin users.
+    const msg = error instanceof Error ? error.message : String(error);
+    if (msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions')) {
+      return;
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -365,7 +370,7 @@ export async function saveDepositRequestToFirestore(
       referenceCode: deposit.referenceCode.slice(0, 32),
       utr: deposit.utr.replace(/\D/g, '').slice(0, 12),
       upiId: deposit.upiId.slice(0, 80),
-      amount: Math.max(10, Math.min(25000, Math.round(deposit.amount * 100) / 100)),
+      amount: Math.round(deposit.amount * 100) / 100,
       status: deposit.status,
       verifiedViaSms: Boolean(deposit.verifiedViaSms),
       mismatchCode: (deposit.mismatchCode ?? '').slice(0, 32),

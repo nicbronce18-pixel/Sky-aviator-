@@ -298,16 +298,19 @@ export function validateUtrReference(raw: string): {
   return { valid: true, clean };
 }
 
+export const MIN_DEPOSIT_INR = 100;
+export const MAX_DEPOSIT_INR = 25000;
+
 export function validateDepositAmount(rawAmount: number): { valid: boolean; error?: string; amount: number } {
   if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
     return { valid: false, error: 'Enter a valid deposit amount.', amount: 0 };
   }
   const amount = Math.round(rawAmount * 100) / 100;
-  if (amount < 10) {
-    return { valid: false, error: 'Minimum deposit is ₹10.00.', amount };
+  if (amount < MIN_DEPOSIT_INR) {
+    return { valid: false, error: `Minimum deposit is ₹${MIN_DEPOSIT_INR.toFixed(2)}.`, amount };
   }
-  if (amount > 25000) {
-    return { valid: false, error: 'Maximum single deposit is ₹25,000.00.', amount };
+  if (amount > MAX_DEPOSIT_INR) {
+    return { valid: false, error: `Maximum single deposit is ₹${MAX_DEPOSIT_INR.toLocaleString('en-IN')}.00.`, amount };
   }
   return { valid: true, amount };
 }

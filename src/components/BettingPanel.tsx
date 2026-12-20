@@ -230,14 +230,14 @@ export const BettingPanel: React.FC<BettingPanelProps> = ({
                   (isLockedInRound && phase === 'crashed')
                 }
                 onClick={handlePrimaryClick}
-                className={`w-full min-h-[78px] px-4 py-2 rounded-2xl font-display transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:opacity-45 disabled:cursor-not-allowed flex flex-col items-center justify-center leading-tight ${buttonClasses}`}
+                className={`w-full min-h-[78px] px-4 py-2 rounded-2xl font-display transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:cursor-not-allowed flex flex-col items-center justify-center leading-tight ${buttonClasses}`}
               >
                 <span className="text-lg sm:text-xl font-bold tracking-wide whitespace-nowrap">
                   {primaryWord}
                 </span>
                 <span className="text-sm font-mono-tabular font-semibold whitespace-nowrap">
                   {stakeInvalid && !isLockedInRound && !queuedBet ? (
-                    <span className="text-xs">
+                    <span className="text-xs font-semibold text-white">
                       {parsedStake > balance ? 'Insufficient Balance' : 'Min ₹10 · Max ₹10,000'}
                     </span>
                   ) : (

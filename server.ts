@@ -37,6 +37,11 @@ import {
   normalizeReferralCode,
 } from './src/shared/referralLogic.ts';
 import type {
+  AdminOverview,
+  InboxMessage,
+  InboxMessageCategory,
+  InboxMessageDirection,
+  InboxMessageSeverity,
   LiveBetEntry,
   PayoutRail,
   PublicRoundState,
@@ -45,8 +50,15 @@ import type {
   SavedPaymentMethod,
   ServerWsMessage,
   WalletSummary,
+  WalletTransaction,
+  WalletTransactionKind,
   WithdrawalRecord,
 } from './src/shared/types.ts';
+import {
+  isAuthorizedAdminToken,
+  verifyFirebaseIdToken,
+  type VerifiedFirebaseToken,
+} from './serverFirebaseAuth.ts';
 
 dotenv.config();
 
@@ -82,6 +94,7 @@ interface SessionAccount {
   paymentMethods: SavedPaymentMethod[];
   withdrawals: WithdrawalRecord[];
   depositRequests: QrDepositRequestRecord[];
+  messages: InboxMessage[];
   seenIdempotencyKeys: Set<string>;
   referralCode: string;
   referredBy: string | null;
@@ -110,7 +123,38 @@ const accounts = new Map<string, SessionAccount>();
 const referralCodeToAccountKey = new Map<string, string>();
 const smsCreditsByUtr = new Map<string, StoredSmsCredit>();
 const depositAuditLogs: DepositValidationAuditLog[] = [];
+const walletTransactions: WalletTransaction[] = [];
 const connections = new Set<ClientConnection>();
+
+function recordWalletTransaction(input: {
+  acc: SessionAccount;
+  kind: WalletTransactionKind;
+  amount: number;
+  balanceBefore: number;
+  balanceAfter: number;
+  referenceId?: string | null;
+  note: string;
+  actor: WalletTransaction['actor'];
+}): WalletTransaction {
+  const tx: WalletTransaction = {
+    id: `tx_${crypto.randomBytes(6).toString('hex')}`,
+    accountKey: input.acc.key,
+    displayName: input.acc.displayName,
+    kind: input.kind,
+    amount: Math.round(input.amount * 100) / 100,
+    balanceBefore: Math.round(input.balanceBefore * 100) / 100,
+    balanceAfter: Math.round(input.balanceAfter * 100) / 100,
+    referenceId: input.referenceId ?? null,
+    note: input.note.slice(0, 240),
+    actor: input.actor,
+    createdAt: Date.now(),
+  };
+  walletTransactions.unshift(tx);
+  if (walletTransactions.length > 1000) {
+    walletTransactions.length = 1000;
+  }
+  return tx;
+}
 
 function maskReferralHandle(name: string): string {
   const clean = String(name || 'Pilot').trim().replace(/\s+/g, ' ');
@@ -169,6 +213,39 @@ function recordDepositAuditLog(
   return entry;
 }
 
+function pushAccountMessage(
+  acc: SessionAccount,
+  input: {
+    category: InboxMessageCategory;
+    direction?: InboxMessageDirection;
+    title: string;
+    body: string;
+    referenceId?: string | null;
+    statusTag?: string | null;
+    severity?: InboxMessageSeverity;
+    read?: boolean;
+  }
+): InboxMessage {
+  const message: InboxMessage = {
+    id: `msg_${crypto.randomBytes(6).toString('hex')}`,
+    category: input.category,
+    direction: input.direction ?? 'incoming',
+    title: input.title,
+    body: input.body,
+    referenceId: input.referenceId ?? null,
+    statusTag: input.statusTag ?? null,
+    severity: input.severity ?? 'info',
+    read: input.read ?? false,
+    createdAt: Date.now(),
+  };
+  acc.messages.unshift(message);
+  if (acc.messages.length > 100) {
+    acc.messages.length = 100;
+  }
+  sendToAccount(acc.key, { type: 'message:new', message });
+  return message;
+}
+
 function creditAccountForVerifiedDeposit(
   acc: SessionAccount,
   deposit: QrDepositRequestRecord,
@@ -177,6 +254,7 @@ function creditAccountForVerifiedDeposit(
 ): DepositValidationAuditLog {
   const now = Date.now();
   const validation = validateDepositAgainstSms(deposit, smsCredit);
+  const balanceBefore = acc.wallet.balance;
   acc.wallet.balance = Math.round((acc.wallet.balance + deposit.amount) * 100) / 100;
   acc.wallet.totalDeposited = Math.round((acc.wallet.totalDeposited + deposit.amount) * 100) / 100;
   deposit.status = 'approved';
@@ -191,7 +269,27 @@ function creditAccountForVerifiedDeposit(
   smsCredit.matchedDepositId = deposit.id;
   smsCredit.matchedAt = now;
 
+  recordWalletTransaction({
+    acc,
+    kind: 'deposit_verified',
+    amount: deposit.amount,
+    balanceBefore,
+    balanceAfter: acc.wallet.balance,
+    referenceId: deposit.utr,
+    note: `SMS-verified UPI deposit (${deposit.referenceCode})`,
+    actor: source === 'sms_webhook' ? 'sms_webhook' : 'system',
+  });
+
   const auditEntry = recordDepositAuditLog(acc, deposit, validation, source);
+
+  pushAccountMessage(acc, {
+    category: 'deposit',
+    title: `Deposit Credited · ₹${deposit.amount.toFixed(2)}`,
+    body: `Your UPI deposit (UTR ${deposit.utr}) matched the verified incoming bank SMS and has been credited to your wallet. Available balance: ₹${acc.wallet.balance.toFixed(2)}.`,
+    referenceId: deposit.utr,
+    statusTag: 'CREDITED',
+    severity: 'success',
+  });
 
   sendToAccount(acc.key, { type: 'wallet:update', wallet: acc.wallet });
   sendToAccount(acc.key, {
@@ -217,6 +315,16 @@ function rejectDepositForMismatch(
   deposit.smsAmount = validation.smsAmount;
 
   const auditEntry = recordDepositAuditLog(acc, deposit, validation, source);
+
+  pushAccountMessage(acc, {
+    category: 'deposit',
+    title: `Deposit Rejected · ₹${deposit.amount.toFixed(2)}`,
+    body: validation.reason ?? `UTR ${deposit.utr} could not be matched against bank SMS records.`,
+    referenceId: deposit.utr,
+    statusTag: 'REJECTED',
+    severity: 'error',
+  });
+
   sendToAccount(acc.key, {
     type: 'deposit:rejected',
     depositRequest: deposit,
@@ -279,9 +387,9 @@ function getOrCreateAccount(key: string, displayName = 'Pilot Guest'): SessionAc
       key,
       displayName,
       wallet: {
-        balance: 3000,
+        balance: 0,
         lockedBalance: 0,
-        totalDeposited: 3000,
+        totalDeposited: 0,
         totalWithdrawn: 0,
         hasPin: false,
         kycTier: 'standard',
@@ -311,6 +419,20 @@ function getOrCreateAccount(key: string, displayName = 'Pilot Guest'): SessionAc
       ],
       withdrawals: [],
       depositRequests: [],
+      messages: [
+        {
+          id: `msg_welcome_${key.slice(0, 8)}`,
+          category: 'system',
+          direction: 'incoming',
+          title: 'Welcome aboard Aviator',
+          body: 'All withdrawal updates, deposit verification results, rejections, and support replies arrive here automatically. Use the composer below to report any withdrawal, deposit, or game issue.',
+          referenceId: null,
+          statusTag: 'NEW',
+          severity: 'info',
+          read: false,
+          createdAt: Date.now(),
+        },
+      ],
       seenIdempotencyKeys: new Set<string>(),
       referralCode: generateReferralCode(key),
       referredBy: null,
@@ -527,7 +649,18 @@ function settleBetCashout(bet: LiveBetEntry, multiplier: number, emitIndividual 
   lobbyStats.totalWinUsd = Math.round((lobbyStats.totalWinUsd + payout) * 100) / 100;
 
   const acc = getOrCreateAccount(bet.sessionId, bet.playerName);
+  const balanceBefore = acc.wallet.balance;
   acc.wallet.balance = Math.round((acc.wallet.balance + payout) * 100) / 100;
+  recordWalletTransaction({
+    acc,
+    kind: 'bet_win',
+    amount: payout,
+    balanceBefore,
+    balanceAfter: acc.wallet.balance,
+    referenceId: bet.roundId,
+    note: `Cashout at ${multiplier.toFixed(2)}x on stake ₹${bet.amount.toFixed(2)}`,
+    actor: 'system',
+  });
 
   if (emitIndividual) {
     broadcast({ type: 'bet:cashed_out', bet, stats: { ...lobbyStats } });
@@ -780,19 +913,516 @@ async function createAppServer() {
     res.json({ ok: true, wallet: acc.wallet, pinHash: acc.pinHash });
   });
 
-  app.post('/api/cashier/deposit', (req, res) => {
-    const acc = getSessionFromReq(req);
-    const rawAmount = Number(req.body?.amount);
-    const check = validateDepositAmount(rawAmount);
-    if (!check.valid) {
-      res.status(400).json({ error: check.error });
+  app.post('/api/cashier/deposit', (_req, res) => {
+    res.status(403).json({
+      error:
+        'Direct unverified deposits are disabled. Please deposit ₹100 or more via UPI QR and submit your 12-digit UTR for verification.',
+      code: 'DIRECT_DEPOSIT_DISABLED',
+    });
+  });
+
+  // =========================================================================
+  // PRIVATE ADMIN API (/api/admin/*) — Strictly verified Firebase ID Token
+  // =========================================================================
+  const extractBearerToken = (req: express.Request): string => {
+    const header = req.header('authorization') || '';
+    if (!header.toLowerCase().startsWith('bearer ')) return '';
+    return header.slice(7).trim();
+  };
+
+  type AdminRequest = express.Request & { adminToken?: VerifiedFirebaseToken };
+
+  const requireAdmin: express.RequestHandler = async (req, res, next) => {
+    const token = extractBearerToken(req);
+    if (!token) {
+      res.status(401).json({ error: 'Authentication required. Sign in with an authorized admin account.' });
+      return;
+    }
+    try {
+      const decoded = await verifyFirebaseIdToken(token);
+      if (!isAuthorizedAdminToken(decoded)) {
+        res.status(403).json({ error: 'Forbidden. This account does not have administrator privileges.' });
+        return;
+      }
+      (req as AdminRequest).adminToken = decoded;
+      next();
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Invalid or expired authentication token.',
+      });
+    }
+  };
+
+  app.get('/api/admin/me', requireAdmin, (req, res) => {
+    const token = (req as AdminRequest).adminToken!;
+    res.json({
+      ok: true,
+      admin: {
+        uid: token.uid,
+        email: token.email,
+        name: token.name,
+      },
+    });
+  });
+
+  app.get('/api/admin/overview', requireAdmin, (_req, res) => {
+    let totalDepositsAmount = 0;
+    let pendingDepositsCount = 0;
+    let approvedDepositsCount = 0;
+    let rejectedDepositsCount = 0;
+    let pendingWithdrawalsCount = 0;
+    let approvedWithdrawalsCount = 0;
+    let rejectedWithdrawalsCount = 0;
+    let totalWithdrawnAmount = 0;
+    let openTicketsCount = 0;
+
+    for (const acc of accounts.values()) {
+      for (const dep of acc.depositRequests) {
+        if (dep.status === 'pending') pendingDepositsCount += 1;
+        else if (dep.status === 'approved') {
+          approvedDepositsCount += 1;
+          totalDepositsAmount += dep.amount;
+        } else if (dep.status === 'rejected') rejectedDepositsCount += 1;
+      }
+      for (const wd of acc.withdrawals) {
+        if (wd.status === 'pending_review' || wd.status === 'processing') pendingWithdrawalsCount += 1;
+        else if (wd.status === 'completed') {
+          approvedWithdrawalsCount += 1;
+          totalWithdrawnAmount += wd.amount;
+        } else if (wd.status === 'cancelled') rejectedWithdrawalsCount += 1;
+      }
+      for (const msg of acc.messages) {
+        if (msg.statusTag === 'OPEN') openTicketsCount += 1;
+      }
+    }
+
+    const overview: AdminOverview = {
+      totalUsers: accounts.size,
+      totalDepositsAmount: Math.round(totalDepositsAmount * 100) / 100,
+      pendingDepositsCount,
+      approvedDepositsCount,
+      rejectedDepositsCount,
+      pendingWithdrawalsCount,
+      approvedWithdrawalsCount,
+      rejectedWithdrawalsCount,
+      totalWithdrawnAmount: Math.round(totalWithdrawnAmount * 100) / 100,
+      smsCreditsCount: smsCreditsByUtr.size,
+      openTicketsCount,
+      transactionsCount: walletTransactions.length,
+    };
+
+    res.json({ ok: true, overview });
+  });
+
+  app.get('/api/admin/users', requireAdmin, (_req, res) => {
+    const users = Array.from(accounts.values()).map((acc) => ({
+      accountKey: acc.key,
+      displayName: acc.displayName,
+      balance: acc.wallet.balance,
+      lockedBalance: acc.wallet.lockedBalance,
+      totalDeposited: acc.wallet.totalDeposited,
+      totalWithdrawn: acc.wallet.totalWithdrawn,
+      kycTier: acc.wallet.kycTier,
+      hasPin: acc.wallet.hasPin,
+      depositsCount: acc.depositRequests.length,
+      withdrawalsCount: acc.withdrawals.length,
+      referralCode: acc.referralCode,
+    }));
+    users.sort((a, b) => b.totalDeposited + b.balance - (a.totalDeposited + a.balance));
+    res.json({ ok: true, users });
+  });
+
+  app.get('/api/admin/deposits', requireAdmin, (_req, res) => {
+    const deposits: Array<
+      QrDepositRequestRecord & {
+        accountKey: string;
+        displayName: string;
+        smsMatchStatus: 'matched' | 'amount_mismatch' | 'unmatched_sms_present' | 'no_sms';
+        smsFoundAmount: number | null;
+      }
+    > = [];
+    for (const acc of accounts.values()) {
+      for (const dep of acc.depositRequests) {
+        const sms = smsCreditsByUtr.get(dep.utr) ?? null;
+        let smsMatchStatus: 'matched' | 'amount_mismatch' | 'unmatched_sms_present' | 'no_sms' = 'no_sms';
+        if (sms) {
+          if (Math.abs(sms.amount - dep.amount) < 0.01) {
+            smsMatchStatus = sms.status === 'matched' ? 'matched' : 'unmatched_sms_present';
+          } else {
+            smsMatchStatus = 'amount_mismatch';
+          }
+        }
+        deposits.push({
+          ...dep,
+          accountKey: acc.key,
+          displayName: acc.displayName,
+          smsMatchStatus,
+          smsFoundAmount: sms ? sms.amount : null,
+        });
+      }
+    }
+    deposits.sort((a, b) => b.createdAt - a.createdAt);
+    res.json({ ok: true, deposits });
+  });
+
+  app.post('/api/admin/deposits/:accountKey/:depositId/verify', requireAdmin, (req, res) => {
+    const adminToken = (req as AdminRequest).adminToken!;
+    const { accountKey, depositId } = req.params;
+    const acc = accounts.get(accountKey);
+    if (!acc) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    const deposit = acc.depositRequests.find((d) => d.id === depositId);
+    if (!deposit) {
+      res.status(404).json({ error: 'Deposit request not found.' });
+      return;
+    }
+    if (deposit.status !== 'pending') {
+      res.status(409).json({ error: `Deposit is already ${deposit.status.toUpperCase()}.` });
+      return;
+    }
+    if (deposit.amount < 100) {
+      res.status(400).json({ error: 'Deposits below ₹100.00 cannot be credited.' });
       return;
     }
 
-    acc.wallet.balance = Math.round((acc.wallet.balance + check.amount) * 100) / 100;
-    acc.wallet.totalDeposited = Math.round((acc.wallet.totalDeposited + check.amount) * 100) / 100;
+    // Strict cross-account duplicate UTR credit prevention
+    for (const other of accounts.values()) {
+      const alreadyApproved = other.depositRequests.find(
+        (d) => d.id !== deposit.id && d.utr === deposit.utr && d.status === 'approved'
+      );
+      if (alreadyApproved) {
+        res.status(409).json({ error: `Duplicate UTR ${deposit.utr} was already credited.` });
+        return;
+      }
+    }
+
+    const smsCredit = smsCreditsByUtr.get(deposit.utr) ?? null;
+    if (smsCredit && Math.abs(smsCredit.amount - deposit.amount) >= 0.01) {
+      res.status(409).json({
+        error: `Amount mismatch: user submitted ₹${deposit.amount.toFixed(2)} but bank SMS recorded ₹${smsCredit.amount.toFixed(2)}.`,
+      });
+      return;
+    }
+
+    if (smsCredit && smsCredit.status !== 'matched') {
+      const auditEntry = creditAccountForVerifiedDeposit(acc, deposit, smsCredit, 'manual_check');
+      res.json({ ok: true, deposit, wallet: acc.wallet, auditLog: auditEntry, verifiedViaSms: true });
+      return;
+    }
+
+    const now = Date.now();
+    const balanceBefore = acc.wallet.balance;
+    acc.wallet.balance = Math.round((acc.wallet.balance + deposit.amount) * 100) / 100;
+    acc.wallet.totalDeposited = Math.round((acc.wallet.totalDeposited + deposit.amount) * 100) / 100;
+    deposit.status = 'approved';
+    deposit.verifiedViaSms = false;
+    deposit.verifiedAt = now;
+    deposit.updatedAt = now;
+    deposit.mismatchCode = null;
+    deposit.rejectionReason = null;
+
+    recordWalletTransaction({
+      acc,
+      kind: 'deposit_verified',
+      amount: deposit.amount,
+      balanceBefore,
+      balanceAfter: acc.wallet.balance,
+      referenceId: deposit.utr,
+      note: `Admin-verified deposit (${deposit.referenceCode}) by ${adminToken.email || adminToken.uid}`,
+      actor: 'admin',
+    });
+
+    pushAccountMessage(acc, {
+      category: 'deposit',
+      title: `Deposit Approved · ₹${deposit.amount.toFixed(2)}`,
+      body: `Your deposit request ${deposit.referenceCode} (UTR ${deposit.utr}) has been verified by our finance team and credited to your wallet. Available balance: ₹${acc.wallet.balance.toFixed(2)}.`,
+      referenceId: deposit.utr,
+      statusTag: 'CREDITED',
+      severity: 'success',
+    });
+
     sendToAccount(acc.key, { type: 'wallet:update', wallet: acc.wallet });
-    res.json({ ok: true, wallet: acc.wallet, credited: check.amount });
+    sendToAccount(acc.key, {
+      type: 'deposit:verified',
+      depositRequest: deposit,
+      wallet: acc.wallet,
+    });
+    res.json({ ok: true, deposit, wallet: acc.wallet, verifiedViaSms: false });
+  });
+
+  app.post('/api/admin/deposits/:accountKey/:depositId/reject', requireAdmin, (req, res) => {
+    const { accountKey, depositId } = req.params;
+    const rawReason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 220) : '';
+    const reason = rawReason || 'Payment could not be verified against bank settlement records.';
+    const acc = accounts.get(accountKey);
+    if (!acc) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    const deposit = acc.depositRequests.find((d) => d.id === depositId);
+    if (!deposit) {
+      res.status(404).json({ error: 'Deposit request not found.' });
+      return;
+    }
+    if (deposit.status !== 'pending') {
+      res.status(409).json({ error: `Deposit is already ${deposit.status.toUpperCase()}.` });
+      return;
+    }
+
+    const auditEntry = rejectDepositForMismatch(
+      acc,
+      deposit,
+      {
+        matched: false,
+        status: 'rejected',
+        mismatchCode: 'UTR_MISMATCH',
+        reason,
+        submittedUtr: deposit.utr,
+        submittedAmount: deposit.amount,
+        smsUtr: null,
+        smsAmount: null,
+      },
+      'manual_check'
+    );
+    res.json({ ok: true, deposit, auditLog: auditEntry });
+  });
+
+  app.get('/api/admin/withdrawals', requireAdmin, (_req, res) => {
+    const withdrawals: Array<WithdrawalRecord & { accountKey: string; displayName: string }> = [];
+    for (const acc of accounts.values()) {
+      for (const wd of acc.withdrawals) {
+        withdrawals.push({
+          ...wd,
+          accountKey: acc.key,
+          displayName: acc.displayName,
+        });
+      }
+    }
+    withdrawals.sort((a, b) => b.createdAt - a.createdAt);
+    res.json({ ok: true, withdrawals });
+  });
+
+  app.post('/api/admin/withdrawals/:accountKey/:withdrawalId/process', requireAdmin, (req, res) => {
+    const adminToken = (req as AdminRequest).adminToken!;
+    const { accountKey, withdrawalId } = req.params;
+    const action = req.body?.action === 'approve' ? 'approve' : req.body?.action === 'reject' ? 'reject' : '';
+    const rawNote = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 220) : '';
+    if (!action) {
+      res.status(400).json({ error: 'Action must be "approve" or "reject".' });
+      return;
+    }
+    const acc = accounts.get(accountKey);
+    if (!acc) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    const wd = acc.withdrawals.find((w) => w.id === withdrawalId);
+    if (!wd) {
+      res.status(404).json({ error: 'Withdrawal request not found.' });
+      return;
+    }
+    if (wd.status !== 'pending_review' && wd.status !== 'processing') {
+      res.status(409).json({ error: `Withdrawal is already ${wd.status.toUpperCase()}.` });
+      return;
+    }
+
+    const now = Date.now();
+    wd.updatedAt = now;
+
+    if (action === 'approve') {
+      wd.status = 'completed';
+      acc.wallet.lockedBalance = Math.max(
+        0,
+        Math.round((acc.wallet.lockedBalance - wd.amount) * 100) / 100
+      );
+      acc.wallet.totalWithdrawn = Math.round((acc.wallet.totalWithdrawn + wd.amount) * 100) / 100;
+
+      recordWalletTransaction({
+        acc,
+        kind: 'withdrawal_approved',
+        amount: -wd.amount,
+        balanceBefore: acc.wallet.balance,
+        balanceAfter: acc.wallet.balance,
+        referenceId: wd.referenceCode,
+        note: rawNote || `Withdrawal approved & settled (net ₹${wd.netAmount.toFixed(2)}) by ${adminToken.email || adminToken.uid}`,
+        actor: 'admin',
+      });
+
+      pushAccountMessage(acc, {
+        category: 'withdrawal',
+        title: `Withdrawal Approved · ₹${wd.netAmount.toFixed(2)}`,
+        body: `Txn ${wd.referenceCode} to ${wd.destinationMasked} has been approved (Gross ₹${wd.amount.toFixed(2)}, 5% fee ₹${wd.fee.toFixed(2)}, Net payout ₹${wd.netAmount.toFixed(2)}).${rawNote ? ` Note: ${rawNote}` : ''}`,
+        referenceId: wd.referenceCode,
+        statusTag: 'APPROVED',
+        severity: 'success',
+      });
+    } else {
+      const balanceBefore = acc.wallet.balance;
+      wd.status = 'cancelled';
+      acc.wallet.lockedBalance = Math.max(
+        0,
+        Math.round((acc.wallet.lockedBalance - wd.amount) * 100) / 100
+      );
+      acc.wallet.balance = Math.round((acc.wallet.balance + wd.amount) * 100) / 100;
+
+      recordWalletTransaction({
+        acc,
+        kind: 'withdrawal_rejected',
+        amount: wd.amount,
+        balanceBefore,
+        balanceAfter: acc.wallet.balance,
+        referenceId: wd.referenceCode,
+        note: rawNote || `Withdrawal rejected & refunded by ${adminToken.email || adminToken.uid}`,
+        actor: 'admin',
+      });
+
+      pushAccountMessage(acc, {
+        category: 'withdrawal',
+        title: `Withdrawal Rejected · ₹${wd.amount.toFixed(2)}`,
+        body: `Txn ${wd.referenceCode} could not be processed and ₹${wd.amount.toFixed(2)} has been refunded to your wallet.${rawNote ? ` Reason: ${rawNote}` : ''}`,
+        referenceId: wd.referenceCode,
+        statusTag: 'REJECTED',
+        severity: 'error',
+      });
+    }
+
+    sendToAccount(acc.key, { type: 'wallet:update', wallet: acc.wallet });
+    res.json({ ok: true, withdrawal: wd, wallet: acc.wallet });
+  });
+
+  app.get('/api/admin/transactions', requireAdmin, (_req, res) => {
+    res.json({ ok: true, transactions: walletTransactions.slice(0, 250) });
+  });
+
+  app.get('/api/admin/messages', requireAdmin, (_req, res) => {
+    const messages: Array<InboxMessage & { accountKey: string; displayName: string }> = [];
+    for (const acc of accounts.values()) {
+      for (const msg of acc.messages) {
+        messages.push({
+          ...msg,
+          accountKey: acc.key,
+          displayName: acc.displayName,
+        });
+      }
+    }
+    messages.sort((a, b) => b.createdAt - a.createdAt);
+    res.json({ ok: true, messages: messages.slice(0, 200) });
+  });
+
+  app.post('/api/admin/messages/reply', requireAdmin, (req, res) => {
+    const accountKey = typeof req.body?.accountKey === 'string' ? req.body.accountKey.trim() : '';
+    const rawBody = typeof req.body?.body === 'string' ? req.body.body.trim() : '';
+    const rawRef = typeof req.body?.referenceId === 'string' ? req.body.referenceId.trim().slice(0, 48) : '';
+    const rawCategory = typeof req.body?.category === 'string' ? req.body.category.trim().toLowerCase() : 'system';
+    const allowed: InboxMessageCategory[] = ['withdrawal', 'deposit', 'issue', 'system'];
+    const category: InboxMessageCategory = allowed.includes(rawCategory as InboxMessageCategory)
+      ? (rawCategory as InboxMessageCategory)
+      : 'system';
+
+    const acc = accounts.get(accountKey);
+    if (!acc) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    if (rawBody.length < 2 || rawBody.length > 1000) {
+      res.status(400).json({ error: 'Reply must be between 2 and 1,000 characters.' });
+      return;
+    }
+    const msg = pushAccountMessage(acc, {
+      category,
+      direction: 'incoming',
+      title: 'Support Reply',
+      body: rawBody,
+      referenceId: rawRef || null,
+      statusTag: 'REPLIED',
+      severity: 'info',
+    });
+    res.status(201).json({ ok: true, message: msg });
+  });
+
+  app.get('/api/messages', (req, res) => {
+    const acc = getSessionFromReq(req);
+    const unreadCount = acc.messages.filter((m) => !m.read).length;
+    res.json({ ok: true, messages: acc.messages, unreadCount });
+  });
+
+  app.post('/api/messages', (req, res) => {
+    const acc = getSessionFromReq(req);
+    const rawCategory = typeof req.body?.category === 'string' ? req.body.category.trim().toLowerCase() : 'issue';
+    const allowedCategories: InboxMessageCategory[] = ['withdrawal', 'deposit', 'issue', 'system'];
+    const category: InboxMessageCategory = allowedCategories.includes(rawCategory as InboxMessageCategory)
+      ? (rawCategory as InboxMessageCategory)
+      : 'issue';
+    const rawBody = typeof req.body?.body === 'string' ? req.body.body.trim() : '';
+    const rawRef = typeof req.body?.referenceId === 'string' ? req.body.referenceId.trim().slice(0, 48) : '';
+
+    if (rawBody.length < 3) {
+      res.status(400).json({ error: 'Please write at least 3 characters describing your message or issue.' });
+      return;
+    }
+    if (rawBody.length > 1000) {
+      res.status(400).json({ error: 'Message must be 1,000 characters or fewer.' });
+      return;
+    }
+
+    const ticketCode = `MSG-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const labelMap: Record<InboxMessageCategory, string> = {
+      withdrawal: 'Withdrawal Support',
+      deposit: 'Deposit Support',
+      issue: 'Issue Report',
+      system: 'General Message',
+    };
+
+    const outgoing = pushAccountMessage(acc, {
+      category,
+      direction: 'outgoing',
+      title: labelMap[category],
+      body: rawBody,
+      referenceId: rawRef || ticketCode,
+      statusTag: 'SENT',
+      severity: 'info',
+      read: true,
+    });
+
+    const refSummary = rawRef ? ` Reference ${rawRef} attached.` : '';
+    const ack = pushAccountMessage(acc, {
+      category,
+      direction: 'incoming',
+      title: `Ticket Received · ${ticketCode}`,
+      body: `We received your ${labelMap[category].toLowerCase()} message.${refSummary} Status updates will appear right here in your inbox.`,
+      referenceId: ticketCode,
+      statusTag: 'OPEN',
+      severity: 'success',
+      read: false,
+    });
+
+    const unreadCount = acc.messages.filter((m) => !m.read).length;
+    res.status(201).json({
+      ok: true,
+      ticketCode,
+      message: outgoing,
+      ack,
+      messages: acc.messages,
+      unreadCount,
+    });
+  });
+
+  app.post('/api/messages/mark-read', (req, res) => {
+    const acc = getSessionFromReq(req);
+    const targetId = typeof req.body?.messageId === 'string' ? req.body.messageId.trim() : '';
+    if (targetId) {
+      const target = acc.messages.find((m) => m.id === targetId);
+      if (target) target.read = true;
+    } else {
+      for (const m of acc.messages) {
+        m.read = true;
+      }
+    }
+    const unreadCount = acc.messages.filter((m) => !m.read).length;
+    sendToAccount(acc.key, { type: 'messages:sync', messages: acc.messages });
+    res.json({ ok: true, unreadCount, messages: acc.messages });
   });
 
   app.get('/api/sms/status', (_req, res) => {
@@ -1052,6 +1682,15 @@ async function createAppServer() {
       return;
     }
 
+    pushAccountMessage(acc, {
+      category: 'deposit',
+      title: `Deposit Submitted · ₹${amountCheck.amount.toFixed(2)}`,
+      body: `QR deposit request ${record.referenceCode} with UTR ${record.utr} is pending SMS verification. You will receive a message here once verified or if there is a mismatch.`,
+      referenceId: record.utr,
+      statusTag: 'PENDING',
+      severity: 'warning',
+    });
+
     res.status(201).json({
       ok: true,
       autoCredited: false,
@@ -1119,6 +1758,7 @@ async function createAppServer() {
     }
 
     // Atomic escrow lock
+    const balanceBefore = acc.wallet.balance;
     acc.wallet.balance = Math.round((acc.wallet.balance - quote.amount) * 100) / 100;
     acc.wallet.lockedBalance = Math.round((acc.wallet.lockedBalance + quote.amount) * 100) / 100;
 
@@ -1148,6 +1788,24 @@ async function createAppServer() {
               : 'crypto',
     };
     acc.withdrawals.unshift(withdrawal);
+    recordWalletTransaction({
+      acc,
+      kind: 'withdrawal_request',
+      amount: -quote.amount,
+      balanceBefore,
+      balanceAfter: acc.wallet.balance,
+      referenceId: withdrawal.referenceCode,
+      note: `Withdrawal escrow hold (${method.destinationMasked})`,
+      actor: 'user',
+    });
+    pushAccountMessage(acc, {
+      category: 'withdrawal',
+      title: `Withdrawal Requested · ₹${quote.amount.toFixed(2)}`,
+      body: `Txn ${withdrawal.referenceCode} to ${method.destinationMasked}. 5% fee: ₹${quote.fee.toFixed(2)} · Final payout: ₹${quote.netAmount.toFixed(2)}. Status: Pending review.`,
+      referenceId: withdrawal.referenceCode,
+      statusTag: 'PENDING',
+      severity: 'warning',
+    });
     sendToAccount(acc.key, { type: 'wallet:update', wallet: acc.wallet });
 
     res.status(201).json({
@@ -1277,6 +1935,7 @@ async function createAppServer() {
     }
 
     // Atomic escrow hold until payout verification is approved
+    const balanceBefore = acc.wallet.balance;
     acc.wallet.balance = Math.round((acc.wallet.balance - quote.amount) * 100) / 100;
     acc.wallet.lockedBalance = Math.round((acc.wallet.lockedBalance + quote.amount) * 100) / 100;
 
@@ -1301,6 +1960,24 @@ async function createAppServer() {
       methodKind: kind,
     };
     acc.withdrawals.unshift(withdrawal);
+    recordWalletTransaction({
+      acc,
+      kind: 'withdrawal_request',
+      amount: -quote.amount,
+      balanceBefore,
+      balanceAfter: acc.wallet.balance,
+      referenceId: withdrawal.referenceCode,
+      note: `Withdrawal escrow hold via ${kind.toUpperCase()} (${masked})`,
+      actor: 'user',
+    });
+    pushAccountMessage(acc, {
+      category: 'withdrawal',
+      title: `Withdrawal Requested · ₹${quote.amount.toFixed(2)}`,
+      body: `Txn ${withdrawal.referenceCode} via ${kind.toUpperCase()} (${withdrawal.destinationMasked}). 5% fee: ₹${quote.fee.toFixed(2)} · Final payout: ₹${quote.netAmount.toFixed(2)}. Status: Pending review.`,
+      referenceId: withdrawal.referenceCode,
+      statusTag: 'PENDING',
+      severity: 'warning',
+    });
     sendToAccount(acc.key, { type: 'wallet:update', wallet: acc.wallet });
 
     res.status(201).json({
@@ -1325,6 +2002,7 @@ async function createAppServer() {
       res.status(409).json({ error: 'Completed or cancelled withdrawals cannot be reversed.' });
       return;
     }
+    const balanceBefore = acc.wallet.balance;
     target.status = 'cancelled';
     target.updatedAt = Date.now();
     acc.wallet.lockedBalance = Math.max(
@@ -1332,6 +2010,24 @@ async function createAppServer() {
       Math.round((acc.wallet.lockedBalance - target.amount) * 100) / 100
     );
     acc.wallet.balance = Math.round((acc.wallet.balance + target.amount) * 100) / 100;
+    recordWalletTransaction({
+      acc,
+      kind: 'withdrawal_cancelled',
+      amount: target.amount,
+      balanceBefore,
+      balanceAfter: acc.wallet.balance,
+      referenceId: target.referenceCode,
+      note: `User cancelled pending withdrawal (${target.destinationMasked})`,
+      actor: 'user',
+    });
+    pushAccountMessage(acc, {
+      category: 'withdrawal',
+      title: `Withdrawal Cancelled · ₹${target.amount.toFixed(2)}`,
+      body: `Txn ${target.referenceCode} was cancelled and ₹${target.amount.toFixed(2)} has been refunded back to your available balance.`,
+      referenceId: target.referenceCode,
+      statusTag: 'CANCELLED',
+      severity: 'info',
+    });
     sendToAccount(acc.key, { type: 'wallet:update', wallet: acc.wallet });
     res.json({ ok: true, withdrawal: target, wallet: acc.wallet });
   });
@@ -1393,13 +2089,10 @@ async function createAppServer() {
               ? msg.displayName.trim().slice(0, 40) || 'Pilot'
               : 'Pilot';
           if (nextKey) {
-            const existed = accounts.has(nextKey);
             client.accountKey = nextKey;
             const targetAcc = getOrCreateAccount(nextKey, displayName);
             targetAcc.displayName = displayName;
-            if (!existed && typeof msg.syncedBalance === 'number' && Number.isFinite(msg.syncedBalance) && msg.syncedBalance >= 0) {
-              targetAcc.wallet.balance = Math.round(msg.syncedBalance * 100) / 100;
-            }
+            // SECURITY: Never trust client-supplied syncedBalance; balances originate strictly from verified server transactions.
             if (!targetAcc.pinHash && typeof msg.pinHash === 'string' && /^[a-f0-9]{64}$/.test(msg.pinHash)) {
               targetAcc.pinHash = msg.pinHash;
               targetAcc.wallet.hasPin = true;
@@ -1470,7 +2163,18 @@ async function createAppServer() {
             return;
           }
 
+          const balanceBefore = activeAcc.wallet.balance;
           activeAcc.wallet.balance = Math.round((activeAcc.wallet.balance - amount) * 100) / 100;
+          recordWalletTransaction({
+            acc: activeAcc,
+            kind: 'bet_placed',
+            amount: -amount,
+            balanceBefore,
+            balanceAfter: activeAcc.wallet.balance,
+            referenceId: currentRound.roundId,
+            note: `Bet placed on slot ${panelIndex + 1}`,
+            actor: 'user',
+          });
 
           const bet: LiveBetEntry = {
             betId: `bet_${crypto.randomBytes(6).toString('hex')}`,
@@ -1512,9 +2216,20 @@ async function createAppServer() {
           );
           if (!target) return;
 
+          const balanceBefore = activeAcc.wallet.balance;
           roundBets.delete(target.betId);
           lobbyStats.totalBetsCount = Math.max(0, lobbyStats.totalBetsCount - 1);
           activeAcc.wallet.balance = Math.round((activeAcc.wallet.balance + target.amount) * 100) / 100;
+          recordWalletTransaction({
+            acc: activeAcc,
+            kind: 'bet_cancelled',
+            amount: target.amount,
+            balanceBefore,
+            balanceAfter: activeAcc.wallet.balance,
+            referenceId: currentRound.roundId,
+            note: `Bet cancelled on slot ${panelIndex + 1}`,
+            actor: 'user',
+          });
           sendToAccount(client.accountKey, { type: 'wallet:update', wallet: activeAcc.wallet });
           broadcast({
             type: 'bet:cancelled',

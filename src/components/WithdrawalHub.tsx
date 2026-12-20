@@ -1268,7 +1268,7 @@ export function WithdrawalHub({
                       className="text-xs font-bold text-zinc-300 flex items-center justify-between"
                     >
                       <span>Enter Deposit Amount</span>
-                      <span className="text-[11px] font-normal text-zinc-400">Min ₹10 · Max ₹25,000</span>
+                      <span className="text-[11px] font-normal text-zinc-400">Min ₹100 · Max ₹25,000</span>
                     </label>
                     <div className="flex items-center bg-black/60 border border-white/15 focus-within:border-[#E51937] rounded-2xl px-4 py-3.5 gap-2 transition-colors">
                       <span className="text-3xl font-extrabold text-[#F5C542] select-none">₹</span>
@@ -1278,7 +1278,7 @@ export function WithdrawalHub({
                         type="number"
                         inputMode="decimal"
                         step="1"
-                        min="10"
+                        min="100"
                         max="25000"
                         value={qrAmount}
                         onChange={(e) => {
@@ -1337,7 +1337,7 @@ export function WithdrawalHub({
                     onClick={() => {
                       const amtCheck = validateDepositAmount(Number.parseFloat(qrAmount));
                       if (!amtCheck.valid) {
-                        setDepositStepError(amtCheck.error ?? 'Enter a valid deposit amount between ₹10 and ₹25,000.');
+                        setDepositStepError(amtCheck.error ?? 'Enter a valid deposit amount between ₹100 and ₹25,000.');
                         return;
                       }
                       setQrAmount(String(amtCheck.amount));

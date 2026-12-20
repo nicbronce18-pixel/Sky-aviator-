@@ -40,6 +40,8 @@ import { soundFx } from './lib/soundFx';
 import { getMultiplierTier } from './shared/aviatorMath';
 import { extractReferralCodeFromSearch } from './shared/referralLogic';
 import type {
+  InboxMessage,
+  InboxMessageCategory,
   LiveBetEntry,
   PayoutRail,
   PublicRoundState,
@@ -83,9 +85,9 @@ const DEFAULT_ROUND: PublicRoundState = {
 };
 
 const DEFAULT_WALLET: WalletSummary = {
-  balance: 3000,
+  balance: 0,
   lockedBalance: 0,
-  totalDeposited: 3000,
+  totalDeposited: 0,
   totalWithdrawn: 0,
   hasPin: false,
   kycTier: 'standard',
@@ -191,13 +193,22 @@ function AviatorDeckApp() {
   const handleSplashComplete = useCallback(() => {
     setShowSplash(false);
   }, []);
-  const [unreadMessages, setUnreadMessages] = useState<number>(() => {
+  const [inboxMessages, setInboxMessages] = useState<InboxMessage[]>(() => {
     try {
-      return window.localStorage.getItem('aerovault_msg_read_v1') === '1' ? 0 : 1;
+      const saved = window.localStorage.getItem('aerovault_messages_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
     } catch {
-      return 1;
+      // Ignore storage errors
     }
+    return [];
   });
+  const unreadMessages = useMemo(
+    () => inboxMessages.filter((m) => !m.read).length,
+    [inboxMessages]
+  );
 
   const activeAccountKey = firebaseUser ? firebaseUser.uid : guestSessionId;
   const activeAccountKeyRef = useRef(activeAccountKey);
@@ -227,6 +238,7 @@ function AviatorDeckApp() {
     document.body.dataset.state = 'playing';
     document.body.dataset.phase = round.phase;
     soundFx.setFlying(round.phase === 'flying');
+    gameBooster.onRoundPhaseChange(round.phase);
   }, [round.phase]);
 
   useEffect(() => {
@@ -267,6 +279,78 @@ function AviatorDeckApp() {
     } catch {
       // Ignore transient network errors
     }
+  }, []);
+
+  const refreshMessages = useCallback(async (accountKey: string) => {
+    try {
+      const res = await fetch('/api/messages', {
+        headers: { 'x-session-id': accountKey },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.messages)) {
+        setInboxMessages(data.messages);
+        try {
+          window.localStorage.setItem('aerovault_messages_v1', JSON.stringify(data.messages));
+        } catch {
+          // Ignore storage errors
+        }
+      }
+    } catch {
+      // Ignore transient network errors
+    }
+  }, []);
+
+  const handleSendMessage = useCallback(
+    async (payload: {
+      category: InboxMessageCategory;
+      body: string;
+      referenceId?: string;
+    }) => {
+      const res = await fetch('/api/messages', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-session-id': activeAccountKeyRef.current,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not send message');
+      }
+      if (Array.isArray(data.messages)) {
+        setInboxMessages(data.messages);
+        try {
+          window.localStorage.setItem('aerovault_messages_v1', JSON.stringify(data.messages));
+        } catch {
+          // Ignore storage errors
+        }
+      }
+    },
+    []
+  );
+
+  const handleMarkMessagesRead = useCallback(() => {
+    setInboxMessages((prev) => {
+      const next = prev.map((m) => (m.read ? m : { ...m, read: true }));
+      try {
+        window.localStorage.setItem('aerovault_messages_v1', JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+    void fetch('/api/messages/mark-read', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-session-id': activeAccountKeyRef.current,
+      },
+      body: JSON.stringify({}),
+    }).catch(() => {
+      // Ignore transient network errors
+    });
   }, []);
 
   const refreshReferralStats = useCallback(async (accountKey: string) => {
@@ -362,7 +446,6 @@ function AviatorDeckApp() {
               type: 'session:identify',
               accountKey: user.uid,
               displayName: user.displayName || user.email?.split('@')[0] || 'Pilot',
-              syncedBalance: fsWallet.balance,
               pinHash,
             })
           );
@@ -412,6 +495,10 @@ function AviatorDeckApp() {
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
+      ws.onopen = () => {
+        gameBooster.reportWsState({ bufferedBytes: ws.bufferedAmount, reconnecting: false });
+      };
+
       ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data) as ServerWsMessage;
@@ -423,6 +510,7 @@ function AviatorDeckApp() {
             setLobbyStats(msg.stats);
             setWallet(msg.wallet);
             void refreshServerCashier(activeAccountKeyRef.current);
+            void refreshMessages(activeAccountKeyRef.current);
           } else if (msg.type === 'round:state') {
             setRound(msg.round);
             if (msg.history) {
@@ -583,6 +671,24 @@ function AviatorDeckApp() {
                 void saveDepositRequestToFirestore(user.uid, msg.depositRequest);
               });
             }
+          } else if (msg.type === 'message:new') {
+            setInboxMessages((prev) => {
+              if (prev.some((m) => m.id === msg.message.id)) return prev;
+              const next = [msg.message, ...prev].slice(0, 100);
+              try {
+                window.localStorage.setItem('aerovault_messages_v1', JSON.stringify(next));
+              } catch {
+                // Ignore storage errors
+              }
+              return next;
+            });
+          } else if (msg.type === 'messages:sync') {
+            setInboxMessages(msg.messages);
+            try {
+              window.localStorage.setItem('aerovault_messages_v1', JSON.stringify(msg.messages));
+            } catch {
+              // Ignore storage errors
+            }
           } else if (msg.type === 'error') {
             setToastError(msg.message);
             setTimeout(() => setToastError(null), 4000);
@@ -594,6 +700,7 @@ function AviatorDeckApp() {
 
       ws.onclose = () => {
         if (!closed) {
+          gameBooster.reportWsState({ reconnecting: true, incrementReconnect: true });
           reconnectTimer = setTimeout(connect, 1500);
         }
       };
@@ -610,7 +717,12 @@ function AviatorDeckApp() {
   const sendWs = useCallback((payload: unknown) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify(payload));
+      gameBooster.reportWsState({
+        bufferedBytes: wsRef.current.bufferedAmount,
+        reconnecting: false,
+      });
     } else {
+      gameBooster.reportWsState({ reconnecting: true });
       setToastError('Reconnecting to live flight server...');
     }
   }, []);
@@ -1206,12 +1318,10 @@ function AviatorDeckApp() {
             setWithdrawalHubOpen(true);
             return;
           }
-          if (section === 'messages' && unreadMessages > 0) {
-            setUnreadMessages(0);
-            try {
-              window.localStorage.setItem('aerovault_msg_read_v1', '1');
-            } catch {
-              // Ignore storage errors
+          if (section === 'messages') {
+            void refreshMessages(activeAccountKeyRef.current);
+            if (unreadMessages > 0) {
+              handleMarkMessagesRead();
             }
           }
           setAccountSection(section);
@@ -1248,6 +1358,9 @@ function AviatorDeckApp() {
         referredBy={referralStats.referredBy}
         referredCount={referralStats.referredCount}
         recentReferrals={referralStats.recentReferrals}
+        messages={inboxMessages}
+        onSendMessage={handleSendMessage}
+        onMarkMessagesRead={handleMarkMessagesRead}
         onClose={() => setAccountSection(null)}
         onSignIn={() => void signInWithGoogle()}
         onSignOut={() => void signOutAccount()}
