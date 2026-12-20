@@ -1,7 +1,9 @@
 import { initializeApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
   GoogleAuthProvider,
   getAuth,
+  setPersistence,
   signInWithCredential,
   signInWithPopup,
   signOut,
@@ -12,6 +14,9 @@ import firebaseConfig from '../../firebase-applet-config.json';
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+void setPersistence(auth, browserLocalPersistence).catch(() => {
+  // Fallback cleanly if storage persistence is restricted by browser privacy mode
+});
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 

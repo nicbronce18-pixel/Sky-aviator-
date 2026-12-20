@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   calculateFivePercentFee,
   validateAccountHolderName,
@@ -27,6 +28,7 @@ import {
   validateUtrReference,
   WITHDRAWAL_RAILS,
 } from '../shared/cashierRules';
+import { buildDynamicUpiLinks, generateDepositOrderRef } from '../shared/upiLinks';
 import type {
   QrDepositRequestRecord,
   WalletSummary,
@@ -39,6 +41,7 @@ import {
   TransferResultView,
   UpiWordmark,
 } from './withdrawal/PaymentBadges';
+import { RazorpayCheckoutButton } from './RazorpayCheckoutButton';
 
 export type WithdrawalHubPage = 'hub' | 'upi' | 'bank' | 'scanner' | 'history';
 
@@ -86,6 +89,10 @@ interface WithdrawalHubProps {
     utr: string;
   }) => Promise<QrDepositRequestRecord>;
   onValidateDepositRequest?: (depositId: string) => Promise<QrDepositRequestRecord>;
+  sessionKey?: string;
+  userName?: string;
+  userEmail?: string;
+  onWalletUpdated?: (wallet: WalletSummary) => void;
 }
 
 function formatDateTime(ts: number): string {
@@ -154,6 +161,10 @@ export function WithdrawalHub({
   onCancelWithdrawal,
   onSubmitQrDepositRequest,
   onValidateDepositRequest,
+  sessionKey,
+  userName,
+  userEmail,
+  onWalletUpdated,
 }: WithdrawalHubProps) {
   const [page, setPage] = useState<WithdrawalHubPage>(initialPage);
   const [historyTab, setHistoryTab] = useState<'withdrawals' | 'deposits'>('withdrawals');
@@ -228,16 +239,47 @@ export function WithdrawalHub({
     confirmAccountNumber.length >= 9 &&
     accountNumber.replace(/\s+/g, '') === confirmAccountNumber.replace(/\s+/g, '');
 
-  const upiDeepLink = useMemo(() => {
+  const [depositOrderRef, setDepositOrderRef] = useState<string>(() => generateDepositOrderRef());
+  const [dynamicQrDataUrl, setDynamicQrDataUrl] = useState<string>('');
+
+  const dynamicUpiLinks = useMemo(() => {
     const amt = Number.parseFloat(qrAmount);
-    const base = `upi://pay?pa=${encodeURIComponent(OFFICIAL_UPI_ID)}&pn=${encodeURIComponent(
-      'AeroVault Aviator'
-    )}&cu=INR`;
-    if (Number.isFinite(amt) && amt >= 10) {
-      return `${base}&am=${amt.toFixed(2)}`;
+    if (!Number.isFinite(amt) || amt < 100 || amt > 25000) return null;
+    try {
+      return buildDynamicUpiLinks({
+        amount: amt,
+        orderRef: depositOrderRef,
+        upiId: OFFICIAL_UPI_ID,
+      });
+    } catch {
+      return null;
     }
-    return base;
-  }, [qrAmount]);
+  }, [qrAmount, depositOrderRef]);
+
+  useEffect(() => {
+    if (!dynamicUpiLinks || depositStep !== 'pay' || page !== 'scanner') return;
+    let cancelled = false;
+    void QRCode.toDataURL(dynamicUpiLinks.upiUri, {
+      width: 420,
+      margin: 1,
+      color: {
+        dark: '#0E0F12',
+        light: '#FFFFFF',
+      },
+      errorCorrectionLevel: 'M',
+    })
+      .then((url) => {
+        if (!cancelled) setDynamicQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setDynamicQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [dynamicUpiLinks, depositStep, page]);
+
+  const upiDeepLink = dynamicUpiLinks?.upiUri ?? `upi://pay?pa=${encodeURIComponent(OFFICIAL_UPI_ID)}&pn=${encodeURIComponent('AeroVault Aviator')}&cu=INR`;
 
   if (!open) return null;
 
@@ -1343,7 +1385,22 @@ export function WithdrawalHub({
                       setQrAmount(String(amtCheck.amount));
                       setDepositStepError(null);
                       setQrFeedback(null);
+                      setDepositOrderRef(generateDepositOrderRef());
                       setDepositStep('pay');
+                      void fetch('/api/cashier/deposit/order', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ amount: amtCheck.amount }),
+                      })
+                        .then((r) => r.json())
+                        .then((d) => {
+                          if (d?.ok && typeof d.orderRef === 'string') {
+                            setDepositOrderRef(d.orderRef);
+                          }
+                        })
+                        .catch(() => {
+                          // Local AV- orderRef fallback already active
+                        });
                     }}
                     className="w-full py-3.5 rounded-xl bg-gradient-to-r from-[#E51937] to-[#B8102A] hover:brightness-110 active:scale-[0.99] text-white font-display font-extrabold text-sm shadow-lg shadow-[#E51937]/30 transition-all"
                   >
@@ -1351,6 +1408,27 @@ export function WithdrawalHub({
                       ? `Proceed to Pay ${formatInrValue(Number.parseFloat(qrAmount))}`
                       : 'Choose Valid Amount'}
                   </button>
+
+                  <div className="flex items-center gap-3 py-0.5">
+                    <div className="h-px flex-1 bg-white/10" />
+                    <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">
+                      or pay instantly
+                    </span>
+                    <div className="h-px flex-1 bg-white/10" />
+                  </div>
+
+                  <RazorpayCheckoutButton
+                    amountInr={Number.parseFloat(qrAmount)}
+                    minAmountInr={100}
+                    sessionKey={sessionKey}
+                    userName={userName}
+                    userEmail={userEmail}
+                    onPaymentVerified={(payload) => {
+                      if (payload.wallet && onWalletUpdated) {
+                        onWalletUpdated(payload.wallet);
+                      }
+                    }}
+                  />
                 </div>
 
                 <div className="av-glass-card rounded-2xl p-3.5 flex items-center gap-3 text-[11px] text-zinc-400">
@@ -1394,11 +1472,22 @@ export function WithdrawalHub({
                     <div className="av-scan-laser absolute left-2.5 right-2.5 top-2.5 h-[2px] bg-gradient-to-r from-transparent via-[#E51937] to-transparent shadow-[0_0_8px_#E51937] pointer-events-none" />
 
                     <img
-                      src={SCANNER_QR_PATH}
-                      alt={`UPI QR Code for ${OFFICIAL_UPI_ID}`}
+                      src={dynamicQrDataUrl || SCANNER_QR_PATH}
+                      alt={`Dynamic UPI QR Code for ${OFFICIAL_UPI_ID} (${formatInrValue(Number.parseFloat(qrAmount) || 0)})`}
                       data-testid="upi-scanner-qr-img"
                       className="w-full h-full object-contain rounded-md"
                     />
+                  </div>
+
+                  {/* Unique Deposit Order Reference */}
+                  <div className="bg-black/45 border border-white/10 rounded-xl px-3.5 py-2 flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-zinc-400">Order ID</span>
+                    <span
+                      data-testid="deposit-order-ref"
+                      className="font-mono-tabular font-bold text-[#F5C542]"
+                    >
+                      {depositOrderRef}
+                    </span>
                   </div>
 
                   {/* Official UPI ID with Copy Action */}
@@ -1434,12 +1523,33 @@ export function WithdrawalHub({
                     </button>
                   </div>
 
+                  {/* Direct App Deep-Link Buttons: PhonePe, Paytm, and Any UPI App */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <a
+                      href={dynamicUpiLinks?.phonePeUri || upiDeepLink}
+                      data-testid="deeplink-phonepe-btn"
+                      className="py-2.5 px-3 rounded-xl bg-[#5F259F] hover:bg-[#6E2EB8] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-md transition-colors"
+                    >
+                      <Smartphone className="w-3.5 h-3.5" />
+                      <span>PhonePe</span>
+                    </a>
+                    <a
+                      href={dynamicUpiLinks?.paytmUri || upiDeepLink}
+                      data-testid="deeplink-paytm-btn"
+                      className="py-2.5 px-3 rounded-xl bg-[#00BAF2] hover:bg-[#00A6DA] text-[#08131A] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-md transition-colors"
+                    >
+                      <Smartphone className="w-3.5 h-3.5" />
+                      <span>Paytm</span>
+                    </a>
+                  </div>
+
                   <a
                     href={upiDeepLink}
+                    data-testid="deeplink-any-upi-btn"
                     className="w-full py-2.5 rounded-xl bg-white/10 hover:bg-white/16 border border-white/15 text-xs font-bold text-white inline-flex items-center justify-center gap-2 transition-colors"
                   >
                     <ExternalLink className="w-3.5 h-3.5 text-[#F5C542]" />
-                    <span>Pay {formatInrValue(Number.parseFloat(qrAmount) || 0)} via UPI App</span>
+                    <span>Pay {formatInrValue(Number.parseFloat(qrAmount) || 0)} via Any UPI App</span>
                   </a>
                 </div>
 
@@ -1463,7 +1573,7 @@ export function WithdrawalHub({
                         id="qr-amount-input"
                         data-testid="qr-amount-input"
                         type="number"
-                        min="10"
+                        min="100"
                         max="25000"
                         value={qrAmount}
                         onChange={(e) => setQrAmount(e.target.value)}

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express from 'express';
+import Razorpay from 'razorpay';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   calculatePayout,
@@ -36,6 +37,13 @@ import {
   generateReferralCode,
   normalizeReferralCode,
 } from './src/shared/referralLogic.ts';
+import { buildDynamicUpiLinks } from './src/shared/upiLinks.ts';
+import {
+  buildRazorpayReceipt,
+  classifyRazorpayErrorStatus,
+  validateRazorpayOrderInput,
+  verifyRazorpaySignature,
+} from './src/shared/razorpayLogic.ts';
 import type {
   AdminOverview,
   InboxMessage,
@@ -125,6 +133,33 @@ const smsCreditsByUtr = new Map<string, StoredSmsCredit>();
 const depositAuditLogs: DepositValidationAuditLog[] = [];
 const walletTransactions: WalletTransaction[] = [];
 const connections = new Set<ClientConnection>();
+
+interface StoredRazorpayOrder {
+  orderId: string;
+  accountKey: string;
+  amountPaise: number;
+  currency: string;
+  receipt: string;
+  status: 'created' | 'paid';
+  paymentId: string | null;
+  createdAt: number;
+  paidAt: number | null;
+}
+
+const razorpayOrders = new Map<string, StoredRazorpayOrder>();
+
+function getRazorpayCredentials(): { keyId: string; keySecret: string } {
+  return {
+    keyId: (process.env.RAZORPAY_KEY_ID || '').trim(),
+    keySecret: (process.env.RAZORPAY_KEY_SECRET || '').trim(),
+  };
+}
+
+function createRazorpayClient(): Razorpay | null {
+  const { keyId, keySecret } = getRazorpayCredentials();
+  if (!keyId || !keySecret) return null;
+  return new Razorpay({ key_id: keyId, key_secret: keySecret });
+}
 
 function recordWalletTransaction(input: {
   acc: SessionAccount;
@@ -924,6 +959,104 @@ async function createAppServer() {
   // =========================================================================
   // PRIVATE ADMIN API (/api/admin/*) — Strictly verified Firebase ID Token
   // =========================================================================
+  const DEFAULT_ADMIN_PANEL_ORIGIN = 'https://ranjan-game-ui-2026.ai.studio';
+  const DEFAULT_ADMIN_PANEL_ORIGINS = [
+    DEFAULT_ADMIN_PANEL_ORIGIN,
+    'https://ais-dev-u5di77hxkp27yskrwfaicp-292300629456.asia-southeast1.run.app',
+    'https://ais-pre-u5di77hxkp27yskrwfaicp-292300629456.asia-southeast1.run.app',
+  ];
+
+  const normalizeOrigin = (value: string): string | null => {
+    const trimmed = value.trim();
+    if (!trimmed || trimmed === '*') return null;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+      if (
+        parsed.protocol === 'http:' &&
+        parsed.hostname !== 'localhost' &&
+        parsed.hostname !== '127.0.0.1'
+      ) {
+        return null;
+      }
+      return parsed.origin;
+    } catch {
+      return null;
+    }
+  };
+
+  const getAllowedAdminOrigins = (): Set<string> => {
+    const allowed = new Set<string>();
+    const defaults = [
+      ...DEFAULT_ADMIN_PANEL_ORIGINS,
+      process.env.ADMIN_PANEL_URL || '',
+      process.env.APP_URL || '',
+    ];
+    for (const candidate of defaults) {
+      const normalized = normalizeOrigin(candidate);
+      if (normalized) allowed.add(normalized);
+    }
+    const rawList = process.env.ADMIN_PANEL_ORIGINS || '';
+    for (const entry of rawList.split(',')) {
+      const normalized = normalizeOrigin(entry);
+      if (normalized) allowed.add(normalized);
+    }
+    return allowed;
+  };
+
+  const adminCorsMiddleware: express.RequestHandler = (req, res, next) => {
+    const originHeader = req.header('origin');
+    if (!originHeader) {
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+      next();
+      return;
+    }
+
+    res.append('Vary', 'Origin');
+    const normalizedOrigin = normalizeOrigin(originHeader);
+    if (!normalizedOrigin) {
+      res.status(403).json({ error: 'Origin not allowed for admin API.' });
+      return;
+    }
+
+    const requestHost = (req.header('host') || '').trim().toLowerCase();
+    let originHost = '';
+    try {
+      originHost = new URL(normalizedOrigin).host.toLowerCase();
+    } catch {
+      res.status(403).json({ error: 'Origin not allowed for admin API.' });
+      return;
+    }
+
+    const isSameOrigin = Boolean(requestHost && originHost === requestHost);
+    const allowedOrigins = getAllowedAdminOrigins();
+    const isAllowlisted = allowedOrigins.has(normalizedOrigin);
+
+    if (!isSameOrigin && !isAllowlisted) {
+      res.status(403).json({ error: 'Origin not allowed for admin API.' });
+      return;
+    }
+
+    if (isAllowlisted) {
+      res.setHeader('Access-Control-Allow-Origin', normalizedOrigin);
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+      res.setHeader('Access-Control-Max-Age', '86400');
+    }
+
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+
+    next();
+  };
+
+  app.use('/api/admin', adminCorsMiddleware);
+
   const extractBearerToken = (req: express.Request): string => {
     const header = req.header('authorization') || '';
     if (!header.toLowerCase().startsWith('bearer ')) return '';
@@ -962,6 +1095,8 @@ async function createAppServer() {
         email: token.email,
         name: token.name,
       },
+      connectedAdminUrl:
+        normalizeOrigin(process.env.ADMIN_PANEL_URL || '') || DEFAULT_ADMIN_PANEL_ORIGIN,
     });
   });
 
@@ -1602,6 +1737,224 @@ async function createAppServer() {
       depositRequest: deposit,
       depositRequests: acc.depositRequests,
       auditLog: auditEntry,
+    });
+  });
+
+  app.post('/api/cashier/deposit/order', (req, res) => {
+    const acc = getSessionFromReq(req);
+    const rawAmount = Number(req.body?.amount);
+    const amountCheck = validateDepositAmount(rawAmount);
+    if (!amountCheck.valid) {
+      res.status(400).json({ error: amountCheck.error });
+      return;
+    }
+    const links = buildDynamicUpiLinks({ amount: amountCheck.amount });
+    const expiresAt = Date.now() + 15 * 60 * 1000;
+    res.status(201).json({
+      ok: true,
+      accountKey: acc.key,
+      expiresAt,
+      ...links,
+    });
+  });
+
+  // =========================================================================
+  // RAZORPAY STANDARD WEB CHECKOUT (create-order & verify-payment)
+  // Credentials are strictly read from process.env; KEY_SECRET never leaves server.
+  // =========================================================================
+  app.get('/api/razorpay/config', (_req, res) => {
+    const { keyId, keySecret } = getRazorpayCredentials();
+    res.json({
+      configured: Boolean(keyId && keySecret),
+      key_id: keyId || null,
+    });
+  });
+
+  app.post('/api/create-order', async (req, res) => {
+    const acc = getSessionFromReq(req);
+    const validation = validateRazorpayOrderInput({
+      amount: req.body?.amount,
+      currency: req.body?.currency,
+    });
+    if (!validation.valid) {
+      res.status(400).json({ error: validation.error });
+      return;
+    }
+
+    const { keyId, keySecret } = getRazorpayCredentials();
+    if (!keyId || !keySecret) {
+      res.status(503).json({
+        error:
+          'Razorpay is not configured on the server. Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in environment secrets.',
+      });
+      return;
+    }
+
+    const client = createRazorpayClient();
+    if (!client) {
+      res.status(503).json({ error: 'Razorpay client could not be initialized.' });
+      return;
+    }
+
+    const receipt = buildRazorpayReceipt(req.body?.receipt);
+
+    try {
+      const order = await client.orders.create({
+        amount: validation.amountPaise,
+        currency: validation.currency,
+        receipt,
+        notes: {
+          accountKey: acc.key,
+        },
+      });
+
+      const orderId = String(order.id);
+      const orderAmount = Number(order.amount);
+      const orderCurrency = String(order.currency || validation.currency);
+
+      razorpayOrders.set(orderId, {
+        orderId,
+        accountKey: acc.key,
+        amountPaise: orderAmount,
+        currency: orderCurrency,
+        receipt,
+        status: 'created',
+        paymentId: null,
+        createdAt: Date.now(),
+        paidAt: null,
+      });
+
+      res.status(201).json({
+        order_id: orderId,
+        amount: orderAmount,
+        currency: orderCurrency,
+        key_id: keyId,
+      });
+    } catch (err) {
+      const classified = classifyRazorpayErrorStatus(err);
+      res.status(classified.status).json({ error: classified.message });
+    }
+  });
+
+  app.post('/api/verify-payment', (req, res) => {
+    const acc = getSessionFromReq(req);
+    const orderId =
+      typeof req.body?.razorpay_order_id === 'string' ? req.body.razorpay_order_id.trim() : '';
+    const paymentId =
+      typeof req.body?.razorpay_payment_id === 'string' ? req.body.razorpay_payment_id.trim() : '';
+    const signature =
+      typeof req.body?.razorpay_signature === 'string' ? req.body.razorpay_signature.trim() : '';
+
+    if (!orderId || !paymentId || !signature) {
+      res.status(400).json({
+        verified: false,
+        error: 'Missing required fields: razorpay_order_id, razorpay_payment_id, razorpay_signature.',
+      });
+      return;
+    }
+
+    const { keySecret } = getRazorpayCredentials();
+    if (!keySecret) {
+      res.status(503).json({
+        verified: false,
+        error: 'Razorpay secret is not configured on the server.',
+      });
+      return;
+    }
+
+    const verification = verifyRazorpaySignature({
+      orderId,
+      paymentId,
+      signature,
+      keySecret,
+    });
+
+    if (!verification.valid) {
+      res.status(400).json({
+        verified: false,
+        error:
+          verification.reason === 'missing_fields'
+            ? 'Missing payment verification fields.'
+            : 'Invalid payment signature. Payment was NOT marked as paid.',
+      });
+      return;
+    }
+
+    const storedOrder = razorpayOrders.get(orderId);
+    if (!storedOrder) {
+      // Valid HMAC signature, but order was not originated by this server instance.
+      // Return verified status without crediting an arbitrary unknown amount.
+      res.json({
+        ok: true,
+        verified: true,
+        credited: false,
+        order_id: orderId,
+        payment_id: paymentId,
+      });
+      return;
+    }
+
+    if (storedOrder.accountKey !== acc.key) {
+      res.status(403).json({
+        verified: false,
+        error: 'This payment order belongs to a different session account.',
+      });
+      return;
+    }
+
+    if (storedOrder.status === 'paid') {
+      res.status(409).json({
+        verified: true,
+        credited: false,
+        code: 'ALREADY_VERIFIED',
+        error: 'This payment has already been verified and credited.',
+        wallet: acc.wallet,
+      });
+      return;
+    }
+
+    // Mark paid and credit wallet atomically on the server using the server-created amount.
+    const creditAmountInr = Math.round(storedOrder.amountPaise) / 100;
+    const balanceBefore = acc.wallet.balance;
+    storedOrder.status = 'paid';
+    storedOrder.paymentId = paymentId;
+    storedOrder.paidAt = Date.now();
+
+    acc.wallet.balance = Math.round((acc.wallet.balance + creditAmountInr) * 100) / 100;
+    acc.wallet.totalDeposited = Math.round((acc.wallet.totalDeposited + creditAmountInr) * 100) / 100;
+
+    recordWalletTransaction({
+      acc,
+      kind: 'deposit_verified',
+      amount: creditAmountInr,
+      balanceBefore,
+      balanceAfter: acc.wallet.balance,
+      referenceId: paymentId,
+      note: `Razorpay payment verified (Order: ${orderId})`,
+      actor: 'system',
+    });
+
+    pushAccountMessage(acc, {
+      category: 'deposit',
+      direction: 'incoming',
+      title: 'Razorpay Deposit Verified',
+      body: `₹${creditAmountInr.toLocaleString('en-IN')} has been credited to your wallet via Razorpay.`,
+      referenceId: paymentId,
+      statusTag: 'APPROVED',
+      severity: 'success',
+    });
+
+    sendToAccount(acc.key, { type: 'wallet:update', wallet: acc.wallet });
+
+    res.json({
+      ok: true,
+      verified: true,
+      credited: true,
+      order_id: orderId,
+      payment_id: paymentId,
+      amount: storedOrder.amountPaise,
+      currency: storedOrder.currency,
+      wallet: acc.wallet,
     });
   });
 

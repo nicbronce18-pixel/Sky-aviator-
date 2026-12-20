@@ -42,6 +42,22 @@ export async function ensureUserWalletDocs(user: User): Promise<{
     const snap = await getDoc(doc(db, 'users', uid));
     if (snap.exists()) {
       const data = snap.data();
+      if (user.email) {
+        const profileRef = doc(db, 'users', uid, 'private', 'profile');
+        void updateDoc(profileRef, {
+          email: user.email.slice(0, 160),
+          updatedAt: serverTimestamp(),
+        }).catch(() => {
+          void setDoc(profileRef, {
+            uid,
+            email: user.email!.slice(0, 160),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {
+            // Non-fatal if profile doc is temporarily unreachable
+          });
+        });
+      }
       return {
         wallet: {
           balance: Number(data.balance ?? 0),

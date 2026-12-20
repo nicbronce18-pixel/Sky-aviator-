@@ -1294,6 +1294,10 @@ function AviatorDeckApp() {
         onCancelWithdrawal={handleCancelWithdrawal}
         onSubmitQrDepositRequest={handleSubmitQrDepositRequest}
         onValidateDepositRequest={handleValidateDepositRequest}
+        sessionKey={activeAccountKey}
+        userName={firebaseUser?.displayName ?? undefined}
+        userEmail={firebaseUser?.email ?? undefined}
+        onWalletUpdated={(nextWallet) => setWallet(nextWallet)}
       />
 
       <ProvablyFairModal

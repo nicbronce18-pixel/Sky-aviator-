@@ -172,8 +172,8 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
 }
 
 export function getAdminAllowlist(): { emails: Set<string>; uids: Set<string> } {
-  const rawEmails = process.env.ADMIN_EMAILS ?? 'nicbronce18@gmail.com';
-  const rawUids = process.env.ADMIN_UIDS ?? '';
+  const rawEmails = process.env.ADMIN_EMAILS ?? 'nicbronce18@gmail.com,brojakumar67@gmail.com';
+  const rawUids = process.env.ADMIN_UIDS ?? 'KFkqZ6Kfmteus8kCBAqIVPFikjB3';
 
   const emails = new Set(
     rawEmails

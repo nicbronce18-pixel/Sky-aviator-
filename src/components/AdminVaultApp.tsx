@@ -20,6 +20,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { auth, signInWithGoogle, signOutAccount } from '../lib/firebase';
+import { AdminUsersTable } from './AdminUsersTable';
 import type {
   AdminOverview,
   InboxMessage,
@@ -737,9 +738,12 @@ export default function AdminVaultApp() {
 
         {/* Users Tab */}
         {activeTab === 'users' && (
-          <section className="space-y-3">
+          <section className="space-y-6">
+            <AdminUsersTable />
+
+            <div className="space-y-3 pt-2 border-t border-white/10">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-sm font-bold text-white">User Management</h2>
+              <h2 className="text-sm font-bold text-white">Active Game Session Wallets</h2>
               <div className="relative w-full sm:w-64">
                 <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
@@ -795,6 +799,7 @@ export default function AdminVaultApp() {
                 </table>
               </div>
             )}
+            </div>
           </section>
         )}
 

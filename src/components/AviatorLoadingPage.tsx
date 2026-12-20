@@ -16,14 +16,16 @@ const BOOT_STAGES = [
 
 export const AviatorLoadingPage: React.FC<AviatorLoadingPageProps> = ({
   onComplete,
-  durationMs = 1750,
+  durationMs = 1700,
   authReady = false,
   isSignedIn = false,
   onGoogleSignIn,
 }) => {
+  const [phase, setPhase] = useState<'auth' | 'loading'>('auth');
   const [progress, setProgress] = useState(0);
   const [fadingOut, setFadingOut] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const completedRef = useRef(false);
   const finishTimerRef = useRef<number | null>(null);
 
@@ -39,7 +41,16 @@ export const AviatorLoadingPage: React.FC<AviatorLoadingPageProps> = ({
     }, 120);
   }, [onComplete]);
 
+  // If the user is already authenticated when Firebase initializes, jump straight to progress loading.
   useEffect(() => {
+    if (authReady && isSignedIn) {
+      setPhase('loading');
+    }
+  }, [authReady, isSignedIn]);
+
+  // Run the smooth progress bar ONLY during the 'loading' phase.
+  useEffect(() => {
+    if (phase !== 'loading') return;
     const start = performance.now();
     let rafId = 0;
 
@@ -47,8 +58,7 @@ export const AviatorLoadingPage: React.FC<AviatorLoadingPageProps> = ({
       if (completedRef.current) return;
       const elapsed = now - start;
       const ratio = Math.max(0, Math.min(1, elapsed / durationMs));
-      // Smooth ease-out curve for authentic game boot feel
-      const eased = 1 - Math.pow(1 - ratio, 2.4);
+      const eased = 1 - Math.pow(1 - ratio, 2.3);
       setProgress(Math.round(eased * 100));
 
       if (ratio < 1) {
@@ -65,7 +75,15 @@ export const AviatorLoadingPage: React.FC<AviatorLoadingPageProps> = ({
         window.clearTimeout(finishTimerRef.current);
       }
     };
-  }, [durationMs, triggerExit]);
+  }, [phase, durationMs, triggerExit]);
+
+  useEffect(() => {
+    return () => {
+      if (finishTimerRef.current !== null) {
+        window.clearTimeout(finishTimerRef.current);
+      }
+    };
+  }, []);
 
   const activeStageIndex =
     progress >= BOOT_STAGES[2].threshold ? 2 : progress >= BOOT_STAGES[1].threshold ? 1 : 0;
@@ -74,12 +92,19 @@ export const AviatorLoadingPage: React.FC<AviatorLoadingPageProps> = ({
   const handleGoogleClick = async () => {
     if (!onGoogleSignIn || signingIn) return;
     setSigningIn(true);
+    setAuthError(null);
     try {
       await onGoogleSignIn();
-      triggerExit();
+      setPhase('loading');
     } catch {
+      setAuthError('Sign-in was cancelled or blocked. You can retry or continue below.');
       setSigningIn(false);
     }
+  };
+
+  const handleContinueLoading = () => {
+    setAuthError(null);
+    setPhase('loading');
   };
 
   return (
@@ -143,45 +168,27 @@ export const AviatorLoadingPage: React.FC<AviatorLoadingPageProps> = ({
           Aviator
         </h1>
 
-        <p
-          data-testid="aviator-loading-stage"
-          className="mt-2.5 text-[11px] font-bold uppercase tracking-[0.22em] text-zinc-300 transition-opacity duration-200"
-        >
-          {stageLabel}
-        </p>
+        {phase === 'auth' ? (
+          <div className="mt-5 w-full max-w-[260px] flex flex-col items-center gap-3">
+            <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-zinc-300">
+              {authReady ? 'Sign In To Launch' : 'Connecting Account'}
+            </p>
 
-        {/* Smooth Red Progress Bar */}
-        <div className="mt-6 w-full max-w-[244px] h-1.5 bg-[#202229] rounded-full overflow-hidden border border-white/5">
-          <div
-            className="h-full bg-gradient-to-r from-[#B8102A] via-[#E51937] to-[#FF4D67] rounded-full"
-            style={{ width: `${progress}%` }}
-          />
-        </div>
+            {authError && (
+              <div
+                role="alert"
+                className="w-full rounded-xl bg-[#E51937]/15 border border-[#E51937]/45 px-3 py-2 text-[11px] text-[#FF99A8] font-medium"
+              >
+                {authError}
+              </div>
+            )}
 
-        {/* Minimal 3-stage bar indicators */}
-        <div className="mt-2.5 flex items-center justify-between w-full max-w-[244px] text-[10px] font-mono-tabular">
-          <div className="flex items-center gap-1.5" aria-hidden="true">
-            {BOOT_STAGES.map((stage, idx) => (
-              <span
-                key={stage.label}
-                className={`h-1 rounded-full transition-all duration-300 ${
-                  idx <= activeStageIndex ? 'w-5 bg-[#E51937]' : 'w-2 bg-zinc-700'
-                }`}
-              />
-            ))}
-          </div>
-          <span className="font-bold text-[#F5C542]">{progress}%</span>
-        </div>
-
-        {/* Optional Google Sign-In & Instant Enter action */}
-        <div className="mt-7 w-full max-w-[244px] min-h-[76px] flex flex-col items-center gap-2">
-          {authReady && !isSignedIn && onGoogleSignIn && (
             <button
               type="button"
               data-testid="loading-google-signin-btn"
               onClick={() => void handleGoogleClick()}
-              disabled={signingIn}
-              className="w-full h-10 rounded-xl bg-white hover:bg-zinc-100 text-[#111215] text-xs font-bold flex items-center justify-center gap-2.5 shadow-lg shadow-black/40 transition-colors disabled:opacity-70"
+              disabled={signingIn || !onGoogleSignIn}
+              className="w-full h-11 rounded-xl bg-white hover:bg-zinc-100 text-[#111215] text-xs font-extrabold flex items-center justify-center gap-2.5 shadow-lg shadow-black/50 transition-colors disabled:opacity-70"
             >
               <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
                 <path
@@ -203,16 +210,59 @@ export const AviatorLoadingPage: React.FC<AviatorLoadingPageProps> = ({
               </svg>
               <span>{signingIn ? 'Signing in...' : 'Continue with Google'}</span>
             </button>
-          )}
-          <button
-            type="button"
-            data-testid="loading-enter-game-btn"
-            onClick={triggerExit}
-            className="text-[11px] font-semibold tracking-wider uppercase text-zinc-400 hover:text-white transition-colors py-1"
-          >
-            Enter Game
-          </button>
-        </div>
+
+            <button
+              type="button"
+              data-testid="loading-enter-game-btn"
+              onClick={handleContinueLoading}
+              className="text-[11px] font-semibold tracking-wider uppercase text-zinc-400 hover:text-white transition-colors py-1"
+            >
+              Continue to Flight Deck
+            </button>
+          </div>
+        ) : (
+          <>
+            <p
+              data-testid="aviator-loading-stage"
+              className="mt-2.5 text-[11px] font-bold uppercase tracking-[0.22em] text-zinc-300 transition-opacity duration-200"
+            >
+              {stageLabel}
+            </p>
+
+            {/* Smooth Red Progress Bar */}
+            <div className="mt-6 w-full max-w-[244px] h-2 bg-[#202229] rounded-full overflow-hidden border border-white/10">
+              <div
+                data-testid="aviator-loading-progress-bar"
+                className="h-full bg-gradient-to-r from-[#B8102A] via-[#E51937] to-[#FF4D67] rounded-full transition-[width] duration-75"
+                style={{ width: `${progress}%` }}
+              />
+            </div>
+
+            {/* Minimal 3-stage bar indicators */}
+            <div className="mt-2.5 flex items-center justify-between w-full max-w-[244px] text-[10px] font-mono-tabular">
+              <div className="flex items-center gap-1.5" aria-hidden="true">
+                {BOOT_STAGES.map((stage, idx) => (
+                  <span
+                    key={stage.label}
+                    className={`h-1 rounded-full transition-all duration-300 ${
+                      idx <= activeStageIndex ? 'w-5 bg-[#E51937]' : 'w-2 bg-zinc-700'
+                    }`}
+                  />
+                ))}
+              </div>
+              <span className="font-bold text-[#F5C542]">{progress}%</span>
+            </div>
+
+            <button
+              type="button"
+              data-testid="loading-enter-game-btn"
+              onClick={triggerExit}
+              className="mt-6 text-[11px] font-semibold tracking-wider uppercase text-zinc-400 hover:text-white transition-colors py-1"
+            >
+              Enter Game
+            </button>
+          </>
+        )}
       </div>
     </div>
   );

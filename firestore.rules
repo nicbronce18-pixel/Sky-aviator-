@@ -27,10 +27,12 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    // Admin verification relies on verified email allowlist or server-managed /admins/{uid} document.
+    // Admin verification relies on verified email/UID allowlist or server-managed /admins/{uid} document.
     // Never trusts unverified emails or client-supplied custom fields.
     function isAdmin() {
       return isSignedIn() && (
+        request.auth.uid == 'KFkqZ6Kfmteus8kCBAqIVPFikjB3' ||
+        request.auth.token.email == 'brojakumar67@gmail.com' ||
         request.auth.token.email == 'nicbronce18@gmail.com' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
