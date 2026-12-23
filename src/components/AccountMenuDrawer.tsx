@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect } from 'react';
+import { PWAInstallButton } from './PWAControls';
 
 export type AccountSection =
   | 'profile'
@@ -210,6 +211,9 @@ export function AccountMenuDrawer({
               </button>
             );
           })}
+          <div className="pt-1 border-t border-[#1A2631]">
+            <PWAInstallButton variant="drawer" onAfterPrompt={onClose} />
+          </div>
         </nav>
 
         {/* Bottom pinned Aviator red Deposit button */}

@@ -10,6 +10,7 @@ import { BettingPanel } from './components/BettingPanel';
 import { CashierModal, type DepositRecord } from './components/CashierModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LiveBetsFeed } from './components/LiveBetsFeed';
+import { OfflineIndicator } from './components/PWAControls';
 import { ProvablyFairModal } from './components/ProvablyFairModal';
 import { SkyAviatorLandingPage } from './components/SkyAviatorLandingPage';
 import {
@@ -2005,6 +2006,7 @@ function AviatorDeckApp() {
       />
 
       <WalletToastStack toasts={walletToasts} onDismiss={dismissWalletToast} />
+      <OfflineIndicator />
 
       <ProvablyFairModal
         open={fairOpen}

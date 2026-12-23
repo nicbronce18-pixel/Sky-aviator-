@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="SkyAviator">
+  <rect width="512" height="512" rx="96" fill="#0B0C10" />
+  <path d="M138 352c44 58 148 36 226-48 56-60 82-136 52-176-22-30-72-26-124-4 36 2 64 14 76 34 22 36-8 100-64 150-56 50-124 68-166 44Z" fill="#FFFFFF" />
+  <g transform="translate(256 256) rotate(-38) translate(-256 -256)">
+    <path d="M116 244l106-12 34-94h34l-14 96 98-6c16 0 28 8 28 16s-12 16-28 16l-98-6 14 96h-34l-34-94-106-12 20-48h20l-8 38 14 2-4-28h-18l-14-10Z" fill="#E31E24" />
+    <ellipse cx="268" cy="244" rx="22" ry="9" fill="#0B0C10" />
+    <rect x="378" y="212" width="10" height="64" rx="5" fill="#E31E24" />
+  </g>
+</svg>

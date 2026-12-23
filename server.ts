@@ -4765,6 +4765,67 @@ async function createAppServer() {
     });
   });
 
+  app.get('/sw.js', (_req, res) => {
+    const swPath =
+      process.env.NODE_ENV === 'production'
+        ? path.resolve(__dirname, 'dist', 'sw.js')
+        : path.resolve(__dirname, 'public', 'sw.js');
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Service-Worker-Allowed', '/');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    if (fs.existsSync(swPath)) {
+      res.sendFile(swPath);
+    } else {
+      res.status(404).end();
+    }
+  });
+
+  app.get('/manifest.json', (_req, res) => {
+    const manifestPath =
+      process.env.NODE_ENV === 'production'
+        ? path.resolve(__dirname, 'dist', 'manifest.json')
+        : path.resolve(__dirname, 'public', 'manifest.json');
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    if (fs.existsSync(manifestPath)) {
+      res.sendFile(manifestPath);
+    } else {
+      res.status(404).end();
+    }
+  });
+
+  const pwaAssetFiles = [
+    'favicon-32x32.png',
+    'pwa-96x96.png',
+    'pwa-144x144.png',
+    'pwa-192x192.png',
+    'pwa-256x256.png',
+    'pwa-384x384.png',
+    'pwa-512x512.png',
+    'pwa-maskable-192x192.png',
+    'pwa-maskable-512x512.png',
+    'apple-touch-icon.png',
+    'icon.svg',
+  ];
+  for (const filename of pwaAssetFiles) {
+    app.get(`/${filename}`, (_req, res) => {
+      const assetPath =
+        process.env.NODE_ENV === 'production'
+          ? path.resolve(__dirname, 'dist', filename)
+          : path.resolve(__dirname, 'public', filename);
+      if (!fs.existsSync(assetPath)) {
+        res.status(404).end();
+        return;
+      }
+      res.setHeader(
+        'Content-Type',
+        filename.endsWith('.svg') ? 'image/svg+xml; charset=utf-8' : 'image/png'
+      );
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.sendFile(assetPath);
+    });
+  }
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
