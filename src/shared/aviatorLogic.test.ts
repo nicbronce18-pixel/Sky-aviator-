@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BETTING_DURATION_MS,
+  CRASHED_COOLDOWN_MS,
+  FLIGHT_TICK_MS,
+  GROWTH_RATE_PER_MS,
+  HOUSE_EDGE_RATE,
+  RTP_RATE,
   calculatePayout,
   computeCrashMultiplierFromHex,
   elapsedMsForMultiplier,
@@ -23,21 +29,48 @@ import {
   validateWithdrawalDestination,
 } from './cashierRules.ts';
 
-test('multiplierAtElapsedMs starts at 1.00x and grows monotonically', () => {
-  assert.equal(multiplierAtElapsedMs(0), 1.0);
-  const m1 = multiplierAtElapsedMs(5000);
-  const m2 = multiplierAtElapsedMs(15000);
-  assert.ok(m1 > 1.0 && m1 < m2);
-  const elapsedFor2x = elapsedMsForMultiplier(2.0);
-  assert.ok(multiplierAtElapsedMs(elapsedFor2x) >= 2.0);
+test('Aviator timing and curve constants match industry standard', () => {
+  assert.equal(GROWTH_RATE_PER_MS, 0.00006);
+  assert.equal(HOUSE_EDGE_RATE, 0.03);
+  assert.equal(RTP_RATE, 0.97);
+  assert.equal(BETTING_DURATION_MS, 5000);
+  assert.equal(CRASHED_COOLDOWN_MS, 3500);
+  assert.ok(FLIGHT_TICK_MS >= 50 && FLIGHT_TICK_MS <= 100);
 });
 
-test('computeCrashMultiplierFromHex is deterministic and respects instant crash & bounds', () => {
-  // 0x0000000000032 = 50 -> 50 % 50 === 0 -> instant 1.00x
-  assert.equal(computeCrashMultiplierFromHex('0000000000032abcdef'), 1.0);
-  // Non-multiple of 50 produces >= 1.00x
-  const mult = computeCrashMultiplierFromHex('8000000000001abcdef');
-  assert.ok(mult >= 1.9 && mult <= 2.1);
+test('multiplierAtElapsedMs matches exact exponential pacing landmarks', () => {
+  assert.equal(multiplierAtElapsedMs(0), 1.0);
+  assert.equal(multiplierAtElapsedMs(-250), 1.0);
+  assert.equal(multiplierAtElapsedMs(11553), 2.0);
+  assert.equal(multiplierAtElapsedMs(18311), 3.0);
+  assert.equal(multiplierAtElapsedMs(26825), 5.0);
+  assert.equal(multiplierAtElapsedMs(38377), 10.0);
+
+  const exact2x = Math.log(2) / 0.00006;
+  assert.ok(Math.abs(elapsedMsForMultiplier(2.0) - exact2x) < 1e-9);
+  assert.equal(elapsedMsForMultiplier(1.0), 0);
+  assert.equal(multiplierAtElapsedMs(Math.ceil(exact2x)), 2.0);
+});
+
+test('computeCrashMultiplierFromHex applies exact 3% house edge (97% RTP)', () => {
+  // u = 0 < 0.03 => instant crash 1.00x
+  assert.equal(computeCrashMultiplierFromHex('0000000000000abcdef'), 1.0);
+  // u just below 0.03 => 1.00x
+  const justBelow = Math.floor(0.029 * 2 ** 52).toString(16).padStart(13, '0');
+  assert.equal(computeCrashMultiplierFromHex(`${justBelow}00`), 1.0);
+  // u = 0.03 => 0.97 / 0.97 = 1.00x
+  const atEdge = Math.ceil(0.03 * 2 ** 52).toString(16).padStart(13, '0');
+  assert.equal(computeCrashMultiplierFromHex(`${atEdge}00`), 1.0);
+  // u = 0.5 => floor((0.97 / 0.5) * 100) / 100 = 1.94x
+  assert.equal(computeCrashMultiplierFromHex('8000000000000abcdef'), 1.94);
+  // u = 0.9 => floor((0.97 / 0.1) * 100) / 100 = 9.70x
+  const u90 = Math.round(0.9 * 2 ** 52).toString(16).padStart(13, '0');
+  assert.equal(computeCrashMultiplierFromHex(`${u90}00`), 9.7);
+  // Determinism check
+  assert.equal(
+    computeCrashMultiplierFromHex('8000000000000abcdef'),
+    computeCrashMultiplierFromHex('8000000000000abcdef')
+  );
 });
 
 test('verifyProvablyFairRound reproduces exact crash multiplier and hash', async () => {

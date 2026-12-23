@@ -273,13 +273,13 @@
         "referenceCode": {
           "type": "string",
           "maxLength": 32,
-          "pattern": "^QR-[A-Z0-9]{6,12}$"
+          "pattern": "^(QR|BD)-[A-Z0-9]{6,12}$"
         },
         "utr": {
           "type": "string",
-          "minLength": 12,
-          "maxLength": 12,
-          "pattern": "^[0-9]{12}$"
+          "minLength": 8,
+          "maxLength": 22,
+          "pattern": "^[A-Za-z0-9]+$"
         },
         "upiId": {
           "type": "string",
@@ -315,6 +315,10 @@
         "smsAmount": {
           "type": "number"
         },
+        "methodKind": {
+          "type": "string",
+          "enum": ["upi", "bank"]
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -337,6 +341,60 @@
         "smsAmount",
         "createdAt",
         "updatedAt"
+      ]
+    },
+    "UserNotification": {
+      "title": "UserNotification",
+      "description": "Real-time wallet and account status notifications owned by the authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["withdrawal", "deposit", "issue", "system"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "referenceId": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "statusTag": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["info", "success", "warning", "error"]
+        },
+        "read": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "category",
+        "title",
+        "body",
+        "severity",
+        "read",
+        "createdAt"
       ]
     },
     "AdminRole": {
@@ -393,7 +451,11 @@
     },
     "/users/{userId}/depositRequests/{depositId}": {
       "schema": { "$ref": "#/entities/DepositRequest" },
-      "description": "QR deposit requests and SMS verification mismatch audit logs owned by userId."
+      "description": "UPI QR and Bank deposit requests and SMS verification mismatch audit logs owned by userId."
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "Real-time withdrawal, deposit, and alert notifications owned by userId."
     }
   }
 }

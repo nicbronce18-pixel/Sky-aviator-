@@ -1,0 +1,20 @@
+{
+  "name": "SkyAviator — Live Crash",
+  "short_name": "SkyAviator",
+  "description": "Real-time provably fair Aviator crash game with instant invite deep links and secure multi-rail wallet.",
+  "start_url": "/?utm_source=pwa&utm_medium=homescreen&utm_campaign=skyaviator_app",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#0B0C10",
+  "background_color": "#050507",
+  "prefer_related_applications": false,
+  "icons": [
+    {
+      "src": "/assets/aistudio/Aviator_slot___Casino_games_73fd911b.jpeg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any"
+    }
+  ]
+}

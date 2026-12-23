@@ -1,4 +1,9 @@
 // Audio engine for uploaded Aviator background music, cashout chime, and flight FX
+import {
+  isAudioEnvironmentActive,
+  shouldPlayBackgroundMusic,
+  shouldPlaySoundEffect,
+} from '../shared/audioFocusLogic';
 
 const BGM_TRACK_URL =
   '/assets/aistudio/I_won_10_000.00_on_aviator_game._My_big_aviator_win__shorts__shortsfeed__aviatorshorts__bigwin_a8f175b2.wav';
@@ -48,9 +53,17 @@ class SoundFxEngine {
   private sfxEnabled = true;
   private unlocked = false;
   private isFlyingPhase = false;
+  private pageVisible = true;
+  private windowFocused = true;
+  private activeSfxNodes = new Set<HTMLAudioElement>();
 
   constructor() {
     if (typeof window !== 'undefined') {
+      this.pageVisible = typeof document !== 'undefined' ? document.visibilityState === 'visible' : true;
+      this.windowFocused =
+        typeof document !== 'undefined' && typeof document.hasFocus === 'function'
+          ? document.hasFocus()
+          : true;
       this.bindLifecycleListeners();
       // Eagerly prefetch BGM WAV, cashout MP3, and crash MP3 bytes for instant playback
       void this.prefetchBgmBytes();
@@ -63,25 +76,141 @@ class SoundFxEngine {
     if (this.lifecycleBound || typeof window === 'undefined') return;
     this.lifecycleBound = true;
 
-    const recover = () => {
-      if (!this.shouldPlayMusic()) return;
-      if (this.ctx && this.ctx.state !== 'running') {
-        void this.ctx.resume().catch(() => {});
+    const resumeIfActive = () => {
+      if (!this.isEnvironmentActive()) return;
+      if (this.ctx && this.unlocked && !this.muted && (this.musicEnabled || this.sfxEnabled)) {
+        if (this.ctx.state !== 'running') {
+          void this.ctx.resume().catch(() => {});
+        }
       }
+      this.syncGains();
       this.syncBgmPlayback();
     };
 
+    const pauseAllForInactive = (immediate = true) => {
+      this.stopWatchdog();
+      this.cancelPendingStop();
+      this.stopWebAudioLoop(immediate);
+      this.stopFallbackAudio(false);
+      this.stopAllActiveSfx();
+
+      if (this.ctx) {
+        const now = this.ctx.currentTime;
+        if (this.sfxMasterGain) {
+          this.sfxMasterGain.gain.cancelScheduledValues(now);
+          this.sfxMasterGain.gain.setValueAtTime(0, now);
+        }
+        if (this.bgmMasterGain) {
+          this.bgmMasterGain.gain.cancelScheduledValues(now);
+          this.bgmMasterGain.gain.setValueAtTime(0, now);
+        }
+        if (this.ctx.state === 'running') {
+          void this.ctx.suspend().catch(() => {});
+        }
+      }
+    };
+
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
-        recover();
+      this.pageVisible = document.visibilityState === 'visible';
+      if (this.pageVisible) {
+        this.windowFocused =
+          typeof document.hasFocus === 'function' ? document.hasFocus() : this.windowFocused;
+        resumeIfActive();
+      } else {
+        pauseAllForInactive(true);
       }
     });
-    window.addEventListener('focus', recover);
-    window.addEventListener('pageshow', recover);
+
+    window.addEventListener('blur', () => {
+      this.windowFocused = false;
+      pauseAllForInactive(true);
+    });
+
+    window.addEventListener('focus', () => {
+      this.windowFocused = true;
+      this.pageVisible = typeof document !== 'undefined' ? document.visibilityState === 'visible' : true;
+      resumeIfActive();
+    });
+
+    window.addEventListener('pagehide', () => {
+      this.pageVisible = false;
+      this.windowFocused = false;
+      pauseAllForInactive(true);
+    });
+
+    window.addEventListener('beforeunload', () => {
+      this.pageVisible = false;
+      this.windowFocused = false;
+      pauseAllForInactive(true);
+    });
+
+    window.addEventListener('pageshow', () => {
+      this.pageVisible = typeof document !== 'undefined' ? document.visibilityState === 'visible' : true;
+      this.windowFocused =
+        typeof document !== 'undefined' && typeof document.hasFocus === 'function'
+          ? document.hasFocus()
+          : true;
+      resumeIfActive();
+    });
+  }
+
+  private isEnvironmentActive(): boolean {
+    return isAudioEnvironmentActive({
+      pageVisible: this.pageVisible,
+      windowFocused: this.windowFocused,
+    });
   }
 
   private shouldPlayMusic(): boolean {
-    return !this.muted && this.musicEnabled && this.isFlyingPhase;
+    return shouldPlayBackgroundMusic({
+      pageVisible: this.pageVisible,
+      windowFocused: this.windowFocused,
+      muted: this.muted,
+      musicEnabled: this.musicEnabled,
+      sfxEnabled: this.sfxEnabled,
+      isFlyingPhase: this.isFlyingPhase,
+    });
+  }
+
+  private canPlaySfx(): boolean {
+    return shouldPlaySoundEffect({
+      pageVisible: this.pageVisible,
+      windowFocused: this.windowFocused,
+      muted: this.muted,
+      sfxEnabled: this.sfxEnabled,
+    });
+  }
+
+  private stopAllActiveSfx(): void {
+    for (const node of this.activeSfxNodes) {
+      node.muted = true;
+      try {
+        node.pause();
+        node.currentTime = 0;
+      } catch {
+        // Ignore teardown errors
+      }
+    }
+    this.activeSfxNodes.clear();
+
+    if (this.cashoutAudioFallback) {
+      this.cashoutAudioFallback.muted = true;
+      try {
+        this.cashoutAudioFallback.pause();
+        this.cashoutAudioFallback.currentTime = 0;
+      } catch {
+        // Ignore teardown errors
+      }
+    }
+    if (this.crashAudioFallback) {
+      this.crashAudioFallback.muted = true;
+      try {
+        this.crashAudioFallback.pause();
+        this.crashAudioFallback.currentTime = 0;
+      } catch {
+        // Ignore teardown errors
+      }
+    }
   }
 
   private prefetchBgmBytes(): Promise<ArrayBuffer | null> {
@@ -355,7 +484,7 @@ class SoundFxEngine {
       void this.ensureCrashBufferDecoded();
     }
 
-    if (this.ctx.state !== 'running') {
+    if (this.isEnvironmentActive() && this.ctx.state !== 'running') {
       void this.ctx.resume().catch(() => {});
     }
     return this.ctx;
@@ -448,17 +577,19 @@ class SoundFxEngine {
     }
   }
 
-  private stopFallbackAudio(): void {
+  private stopFallbackAudio(resetPosition = true): void {
     const fb = this.bgmAudioFallback;
     if (!fb) return;
     fb.muted = true;
     if (!fb.paused) {
       fb.pause();
     }
-    try {
-      fb.currentTime = LOOP_START_SEC;
-    } catch {
-      // Ignore seek errors before metadata loads
+    if (resetPosition) {
+      try {
+        fb.currentTime = LOOP_START_SEC;
+      } catch {
+        // Ignore seek errors before metadata loads
+      }
     }
   }
 
@@ -466,8 +597,8 @@ class SoundFxEngine {
     const ctx = this.ctx;
     const now = ctx?.currentTime ?? 0;
     if (ctx && this.sfxMasterGain) {
-      const target = !this.muted && this.sfxEnabled ? 0.85 : 0;
-      this.sfxMasterGain.gain.setTargetAtTime(target, now, 0.02);
+      const target = this.canPlaySfx() ? 0.85 : 0;
+      this.sfxMasterGain.gain.setTargetAtTime(target, now, target > 0 ? 0.02 : 0.01);
     }
     if (ctx && this.bgmMasterGain) {
       const target = this.shouldPlayMusic() ? BGM_VOLUME : 0;
@@ -552,6 +683,11 @@ class SoundFxEngine {
   }
 
   public unlock(): void {
+    // A real user interaction inside the window implies it is visible/active right now
+    if (typeof document !== 'undefined') {
+      this.pageVisible = document.visibilityState === 'visible';
+      this.windowFocused = true;
+    }
     this.unlocked = true;
     const ctx = this.ensureContext(true);
     if (ctx) {
@@ -608,6 +744,14 @@ class SoundFxEngine {
     return this.unlocked;
   }
 
+  public isEnvironmentFocusedAndVisible(): boolean {
+    return this.isEnvironmentActive();
+  }
+
+  public isAudioContextRunning(): boolean {
+    return Boolean(this.ctx && this.ctx.state === 'running');
+  }
+
   public isMusicPlaying(): boolean {
     if (this.bgmSource && this.ctx?.state === 'running' && this.shouldPlayMusic()) {
       return true;
@@ -658,9 +802,10 @@ class SoundFxEngine {
   }
 
   public playBetLock(): void {
+    if (!this.canPlaySfx()) return;
     this.unlock();
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxMasterGain || !this.sfxEnabled) return;
+    if (!ctx || !this.sfxMasterGain || !this.canPlaySfx()) return;
     const now = ctx.currentTime;
 
     const osc = ctx.createOscillator();
@@ -677,8 +822,9 @@ class SoundFxEngine {
   }
 
   public playTakeoff(): void {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxMasterGain || !this.sfxEnabled) return;
+    if (!ctx || !this.sfxMasterGain || !this.canPlaySfx()) return;
     const now = ctx.currentTime;
 
     // Rising aircraft propeller/turbine hum
@@ -725,8 +871,9 @@ class SoundFxEngine {
   }
 
   public playCashout(): void {
+    if (!this.canPlaySfx()) return;
     this.unlock();
-    if (this.muted || !this.sfxEnabled) return;
+    if (!this.canPlaySfx()) return;
 
     const ctx = this.ensureContext();
     if (ctx && this.sfxMasterGain && this.cashoutBuffer) {
@@ -752,14 +899,18 @@ class SoundFxEngine {
       node.volume = 0.95;
       node.muted = false;
       node.currentTime = 0;
-      void node.play().catch(() => {});
+      this.activeSfxNodes.add(node);
+      const cleanup = () => this.activeSfxNodes.delete(node);
+      node.addEventListener('ended', cleanup, { once: true });
+      node.addEventListener('error', cleanup, { once: true });
+      void node.play().catch(cleanup);
     } catch {
       // Ignore playback errors before user interaction
     }
   }
 
   public playCrash(): void {
-    if (this.muted || !this.sfxEnabled) return;
+    if (!this.canPlaySfx()) return;
 
     const ctx = this.ensureContext();
     if (ctx && this.sfxMasterGain && this.crashBuffer) {
@@ -784,7 +935,11 @@ class SoundFxEngine {
       fb.volume = 0.95;
       fb.muted = false;
       fb.currentTime = 0;
-      void fb.play().catch(() => {});
+      this.activeSfxNodes.add(fb);
+      const cleanup = () => this.activeSfxNodes.delete(fb);
+      fb.addEventListener('ended', cleanup, { once: true });
+      fb.addEventListener('error', cleanup, { once: true });
+      void fb.play().catch(cleanup);
     } catch {
       // Ignore playback errors before user interaction
     }

@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "232471049822",
+    "project_id": "alpine-arbor-w4cnq",
+    "storage_bucket": "alpine-arbor-w4cnq.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:232471049822:android:7ba37056e289c0c5f3e6cf",
+        "android_client_info": {
+          "package_name": "Com.example.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "232471049822-lds8m5j7gs4sqr1u84bbinri0jm9vf22.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "Com.example.app",
+            "certificate_hash": "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+          }
+        },
+        {
+          "client_id": "232471049822-p3bbekmnp0ve31ess5hvu802sllggnmt.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBCzYGyx07vO2h-P4-f97gNYo6kdJP_UDc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "232471049822-p3bbekmnp0ve31ess5hvu802sllggnmt.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

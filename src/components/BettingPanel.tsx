@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { Minus, Plus } from 'lucide-react';
 import { calculatePayout } from '../shared/aviatorMath';
+import { resolveBetButtonPresentation } from '../shared/betButtonLogic';
+import { formatInrExact } from '../shared/transactionFormat';
 import type { LiveBetEntry, RoundPhase } from '../shared/types';
 
 interface BettingPanelProps {
@@ -18,7 +20,7 @@ interface BettingPanelProps {
   onCancelQueue: (panelIndex: 0 | 1) => void;
 }
 
-const PRESET_STAKES = [10, 20, 50, 100];
+const PRESET_STAKES = [100, 200, 500, 1000];
 const MIN_STAKE = 10;
 const MAX_STAKE = 10000;
 
@@ -26,7 +28,6 @@ export const BettingPanel: React.FC<BettingPanelProps> = ({
   panelIndex,
   phase,
   currentMultiplier,
-  balance,
   activeBet,
   queuedBet,
   collapsible = false,
@@ -38,7 +39,7 @@ export const BettingPanel: React.FC<BettingPanelProps> = ({
 }) => {
   const [mode, setMode] = useState<'manual' | 'auto'>('manual');
   const [collapsed, setCollapsed] = useState<boolean>(false);
-  const [stakeInput, setStakeInput] = useState<string>('10.00');
+  const [stakeInput, setStakeInput] = useState<string>('100.00');
   const [autoCashoutEnabled, setAutoCashoutEnabled] = useState<boolean>(false);
   const [autoCashoutTarget, setAutoCashoutTarget] = useState<string>('2.00');
 
@@ -80,64 +81,48 @@ export const BettingPanel: React.FC<BettingPanelProps> = ({
   const isLockedInRound = Boolean(activeBet && activeBet.status === 'active');
   const potentialPayout =
     isLockedInRound && activeBet ? calculatePayout(activeBet.amount, currentMultiplier) : 0;
-  const stakeInvalid =
-    parsedStake < MIN_STAKE ||
-    parsedStake > MAX_STAKE ||
-    (!isLockedInRound && !queuedBet && parsedStake > balance);
 
-  let primaryWord = 'Bet';
-  let subAmount = parsedStake.toFixed(2);
-  let subCurrency = 'INR';
-  let buttonClasses =
-    'bg-[#28A728] hover:bg-[#2EC22E] border border-[#3BD13B]/40 border-b-4 border-b-[#1B7A1B] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]';
+  const presentation = resolveBetButtonPresentation({
+    isLockedInRound,
+    phase,
+    hasQueuedBet: Boolean(queuedBet),
+  });
 
-  if (isLockedInRound && activeBet) {
-    if (phase === 'betting') {
-      primaryWord = 'Cancel';
-      subAmount = activeBet.amount.toFixed(2);
-      subCurrency = 'INR';
-      buttonClasses =
-        'bg-[#D91E36] hover:bg-[#EF233C] border border-rose-400/30 border-b-4 border-b-[#9B1122] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]';
-    } else if (phase === 'flying') {
-      primaryWord = 'Cash Out';
-      subAmount = potentialPayout.toLocaleString('en-IN', {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      });
-      subCurrency = 'INR';
-      buttonClasses =
-        'bg-[#D9820B] hover:bg-[#F59E0B] border border-amber-300/35 border-b-4 border-b-[#9A5B04] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]';
-    } else {
-      primaryWord = 'Wait';
-      subAmount = 'Round Ended';
-      subCurrency = '';
-      buttonClasses = 'bg-zinc-700 border-b-4 border-zinc-800 text-zinc-300';
-    }
-  } else if (queuedBet) {
-    primaryWord = 'Cancel';
+  const primaryWord = presentation.label;
+  let subAmount = formatInrExact(parsedStake);
+  let hasAmountDisplay = true;
+
+  if (presentation.state === 'cancel_active' && activeBet) {
+    subAmount = formatInrExact(activeBet.amount);
+  } else if (presentation.state === 'cashout') {
+    subAmount = formatInrExact(potentialPayout);
+  } else if (presentation.state === 'wait') {
+    subAmount = 'Round Ended';
+    hasAmountDisplay = false;
+  } else if (presentation.state === 'cancel_queued') {
     subAmount = 'Waiting for next round';
-    subCurrency = '';
-    buttonClasses =
-      'bg-[#D91E36] hover:bg-[#EF233C] border border-rose-400/30 border-b-4 border-b-[#9B1122] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]';
+    hasAmountDisplay = false;
   }
 
   return (
     <section
       aria-label={`Betting Slot ${panelIndex + 1}`}
       data-testid={`bet-panel-${panelIndex}`}
-      className="bg-[#1B1C20] border border-[#2B2D34] rounded-2xl px-3 py-2.5 sm:p-3.5 flex flex-col gap-2.5"
+      className="bg-[#18191D] border border-[#2A2C32] rounded-[20px] px-3.5 py-3 flex flex-col gap-3"
     >
-      {/* Top Row: Centered Bet | Auto Toggle + Optional Collapse Button */}
+      {/* Top Row: Centered Bet | Auto Toggle Pill */}
       <div className="relative flex items-center justify-center">
-        <div className="inline-flex items-center p-0.5 bg-[#111215] border border-[#26282F] rounded-full">
+        <div className="grid grid-cols-2 w-[224px] p-[2px] bg-[#101112] border border-[#26282E] rounded-full">
           <button
             type="button"
             onClick={() => {
               setMode('manual');
               setAutoCashoutEnabled(false);
             }}
-            className={`px-7 py-0.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap ${
-              mode === 'manual' ? 'bg-[#2C2E35] text-white' : 'text-zinc-400 hover:text-zinc-200'
+            className={`py-1 text-[13px] font-medium rounded-full transition-colors whitespace-nowrap leading-none border ${
+              mode === 'manual'
+                ? 'bg-[#2C2D30] border-transparent text-white'
+                : 'border-transparent text-[#7E8084] hover:text-zinc-200'
             }`}
           >
             Bet
@@ -148,8 +133,10 @@ export const BettingPanel: React.FC<BettingPanelProps> = ({
               setMode('auto');
               setAutoCashoutEnabled(true);
             }}
-            className={`px-7 py-0.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap ${
-              mode === 'auto' ? 'bg-[#2C2E35] text-white' : 'text-zinc-400 hover:text-zinc-200'
+            className={`py-1 text-[13px] font-medium rounded-full transition-colors whitespace-nowrap leading-none border ${
+              mode === 'auto'
+                ? 'bg-[#2C2D30] border-transparent text-white'
+                : 'border-transparent text-[#7E8084] hover:text-zinc-200'
             }`}
           >
             Auto
@@ -161,7 +148,7 @@ export const BettingPanel: React.FC<BettingPanelProps> = ({
             type="button"
             aria-label={collapsed ? 'Expand second bet slot' : 'Collapse second bet slot'}
             onClick={() => setCollapsed((v) => !v)}
-            className="absolute right-0 w-6 h-6 rounded-full border border-zinc-700 text-zinc-400 hover:text-white flex items-center justify-center text-xs"
+            className="hidden sm:flex absolute right-0 w-6 h-6 rounded-full border border-zinc-700 text-zinc-400 hover:text-white items-center justify-center text-xs"
           >
             {collapsed ? '+' : '−'}
           </button>
@@ -171,18 +158,9 @@ export const BettingPanel: React.FC<BettingPanelProps> = ({
       {!collapsed && (
         <>
           <div className="grid grid-cols-12 gap-2.5 items-stretch">
-            {/* Left Side: (-) Value (+) Stepper + 2x2 Quick Stakes */}
-            <div className="col-span-5 flex flex-col gap-1.5">
-              <div className="flex items-center justify-between bg-[#0E0F12] border border-[#2B2D34] rounded-full px-1.5 py-1 gap-1">
-                <button
-                  type="button"
-                  aria-label={`Decrease stake slot ${panelIndex + 1}`}
-                  disabled={isLockedInRound || Boolean(queuedBet)}
-                  onClick={() => adjustStake(-10)}
-                  className="w-5 h-5 rounded-full bg-[#272930] hover:bg-[#353842] text-zinc-200 flex items-center justify-center shrink-0 disabled:opacity-40"
-                >
-                  <Minus className="w-3 h-3" />
-                </button>
+            {/* Left Side: Black Value (-)(+) Stepper + 2x2 Quick Stakes (100, 200, 500, 1000 ₹) */}
+            <div className="col-span-6 sm:col-span-5 flex flex-col gap-1.5 justify-between">
+              <div className="flex items-center justify-between bg-[#000000] border border-[#2C2E33] rounded-full pl-3 pr-1.5 py-1.5 gap-1.5">
                 <input
                   type="number"
                   step="1"
@@ -192,17 +170,28 @@ export const BettingPanel: React.FC<BettingPanelProps> = ({
                   disabled={isLockedInRound || Boolean(queuedBet)}
                   value={stakeInput}
                   onChange={(e) => setStakeInput(e.target.value)}
-                  className="w-full min-w-0 bg-transparent text-center font-mono-tabular text-sm font-bold text-white focus:outline-none disabled:opacity-60"
+                  className="w-full min-w-0 bg-transparent text-left font-mono-tabular tabular-nums text-[16px] sm:text-[17px] font-bold text-white leading-none focus:outline-none disabled:opacity-60 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                 />
-                <button
-                  type="button"
-                  aria-label={`Increase stake slot ${panelIndex + 1}`}
-                  disabled={isLockedInRound || Boolean(queuedBet)}
-                  onClick={() => adjustStake(10)}
-                  className="w-5 h-5 rounded-full bg-[#272930] hover:bg-[#353842] text-zinc-200 flex items-center justify-center shrink-0 disabled:opacity-40"
-                >
-                  <Plus className="w-3 h-3" />
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    aria-label={`Decrease stake slot ${panelIndex + 1}`}
+                    disabled={isLockedInRound || Boolean(queuedBet)}
+                    onClick={() => adjustStake(-10)}
+                    className="w-5 h-5 sm:w-[22px] sm:h-[22px] rounded-full bg-[#9AA0A6] hover:bg-[#B2B7BD] text-[#0B0C0E] flex items-center justify-center shrink-0 disabled:opacity-40 transition-colors"
+                  >
+                    <Minus className="w-3 h-3 stroke-[3]" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Increase stake slot ${panelIndex + 1}`}
+                    disabled={isLockedInRound || Boolean(queuedBet)}
+                    onClick={() => adjustStake(10)}
+                    className="w-5 h-5 sm:w-[22px] sm:h-[22px] rounded-full bg-[#9AA0A6] hover:bg-[#B2B7BD] text-[#0B0C0E] flex items-center justify-center shrink-0 disabled:opacity-40 transition-colors"
+                  >
+                    <Plus className="w-3 h-3 stroke-[3]" />
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-1.5">
@@ -212,42 +201,39 @@ export const BettingPanel: React.FC<BettingPanelProps> = ({
                     type="button"
                     disabled={isLockedInRound || Boolean(queuedBet)}
                     onClick={() => setStakeInput(preset.toFixed(2))}
-                    className="py-1 text-xs font-mono-tabular font-semibold bg-[#141519] hover:bg-[#25272E] border border-[#26282F] text-zinc-300 rounded-full disabled:opacity-40 transition-colors"
+                    className={`py-1 text-[12px] sm:text-[13px] font-mono-tabular tabular-nums font-semibold rounded-full disabled:opacity-40 transition-colors leading-tight border whitespace-nowrap ${
+                      parsedStake === preset
+                        ? 'bg-[#30333B] border-[#43464F] text-white'
+                        : 'bg-[#23252A] hover:bg-[#2E3138] border-transparent text-[#8F939A] hover:text-zinc-100'
+                    }`}
                   >
-                    {preset}
+                    {preset} ₹
                   </button>
                 ))}
               </div>
             </div>
 
-            {/* Right Side: Signature Large Green Bet Button */}
-            <div className="col-span-7 flex">
+            {/* Right Side: Signature BET (Green) / CANCEL (Deep Red) / CASH OUT (Prominent Yellow) Button */}
+            <div className="col-span-6 sm:col-span-7 flex">
               <button
                 type="button"
                 data-testid={`bet-action-${panelIndex}`}
-                disabled={
-                  (!isLockedInRound && !queuedBet && stakeInvalid) ||
-                  (isLockedInRound && phase === 'crashed')
-                }
+                data-btn-state={presentation.state}
+                disabled={isLockedInRound && phase === 'crashed'}
                 onClick={handlePrimaryClick}
-                className={`w-full min-h-[78px] px-4 py-2 rounded-2xl font-display transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:cursor-not-allowed flex flex-col items-center justify-center leading-tight ${buttonClasses}`}
+                className={`w-full min-h-[90px] px-4 py-2 rounded-[16px] font-display transition-[transform,opacity,background-color,border-color,color] duration-150 ease-out will-change-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:cursor-not-allowed flex flex-col items-center justify-center ${presentation.classes}`}
               >
-                <span className="text-lg sm:text-xl font-bold tracking-wide whitespace-nowrap">
+                <span className="text-[19px] sm:text-[21px] font-bold tracking-[0.04em] leading-none whitespace-nowrap">
                   {primaryWord}
                 </span>
-                <span className="text-sm font-mono-tabular font-semibold whitespace-nowrap">
-                  {stakeInvalid && !isLockedInRound && !queuedBet ? (
-                    <span className="text-xs font-semibold text-white">
-                      {parsedStake > balance ? 'Insufficient Balance' : 'Min ₹10 · Max ₹10,000'}
-                    </span>
-                  ) : (
-                    <>
-                      <span>{subAmount}</span>
-                      {subCurrency && (
-                        <span className="ml-1 text-xs font-medium opacity-85">{subCurrency}</span>
-                      )}
-                    </>
-                  )}
+                <span
+                  className={
+                    hasAmountDisplay
+                      ? 'mt-1.5 text-[22px] sm:text-[24px] font-bold font-mono-tabular tabular-nums leading-none whitespace-nowrap'
+                      : 'mt-1 text-[11px] sm:text-[12px] font-medium font-display tracking-wide leading-tight text-white/95 text-center'
+                  }
+                >
+                  {subAmount}
                 </span>
               </button>
             </div>
@@ -255,14 +241,14 @@ export const BettingPanel: React.FC<BettingPanelProps> = ({
 
           {/* Auto Cashout Row (shown in Auto mode) */}
           {mode === 'auto' && (
-            <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#26282F]">
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#26282E]">
               <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-zinc-300 select-none">
                 <input
                   type="checkbox"
                   checked={autoCashoutEnabled}
                   disabled={isLockedInRound || Boolean(queuedBet)}
                   onChange={(e) => setAutoCashoutEnabled(e.target.checked)}
-                  className="w-3.5 h-3.5 rounded bg-[#0E0F12] border-zinc-700 accent-[#28A728]"
+                  className="w-3.5 h-3.5 rounded bg-[#0E0F12] border-[#4A4D55] accent-zinc-400"
                 />
                 <span>Auto Cash Out</span>
               </label>

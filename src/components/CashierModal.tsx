@@ -30,6 +30,7 @@ import type {
   WalletSummary,
   WithdrawalRecord,
 } from '../shared/types';
+import { OFFICIAL_RECEIVER_UPI_ID } from '../shared/upiLinks';
 
 export interface DepositRecord {
   id: string;
@@ -74,7 +75,7 @@ interface CashierModalProps {
 const RAIL_LIST: PayoutRail[] = ['bank_ach', 'paypal', 'card_direct', 'crypto_usdc'];
 
 const DEPOSIT_SOURCES = [
-  { id: 'upi' as const, label: 'UPI Instant', sub: 'GPay · PhonePe · Paytm', eta: 'Instant', icon: Smartphone },
+  { id: 'upi' as const, label: 'UPI Instant', sub: `All Apps · ${OFFICIAL_RECEIVER_UPI_ID}`, eta: 'Instant', icon: Smartphone },
   { id: 'imps' as const, label: 'Bank IMPS', sub: 'HDFC · SBI · ICICI · Axis', eta: '0–5 Mins', icon: Building2 },
   { id: 'card' as const, label: 'Cards', sub: 'RuPay · Visa · MC', eta: 'Instant', icon: CreditCard },
   { id: 'crypto' as const, label: 'USDC', sub: 'INR Equivalent', eta: '~2 Mins', icon: Coins },
@@ -409,7 +410,7 @@ export const CashierModal: React.FC<CashierModalProps> = ({
                   </div>
                   <div
                     data-testid="cashier-available-balance"
-                    className="font-mono-tabular text-2xl sm:text-3xl font-extrabold text-white mt-0.5 tracking-tight"
+                    className="font-mono-tabular text-2xl sm:text-3xl font-extrabold text-[#28A745] mt-0.5 tracking-tight"
                   >
                     {formatInrPlain(wallet.balance)}
                   </div>

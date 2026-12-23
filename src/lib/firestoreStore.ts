@@ -71,7 +71,11 @@ export async function ensureUserWalletDocs(user: User): Promise<{
       };
     }
 
-    const displayName = (user.displayName || user.email?.split('@')[0] || 'Aviator Pilot').slice(0, 80);
+    const displayName = (
+      user.displayName ||
+      user.email?.split('@')[0] ||
+      'Aviator Pilot'
+    ).slice(0, 80);
     const initialWallet = {
       uid,
       displayName,
@@ -265,6 +269,7 @@ export async function fetchUserAccountBundle(uid: string): Promise<{
         mismatchCode: data.mismatchCode ? String(data.mismatchCode) : null,
         rejectionReason: data.rejectionReason ? String(data.rejectionReason) : null,
         smsAmount: Number(data.smsAmount ?? 0) > 0 ? Number(data.smsAmount) : null,
+        methodKind: data.methodKind === 'bank' ? 'bank' : 'upi',
       };
     });
 
@@ -384,7 +389,7 @@ export async function saveDepositRequestToFirestore(
     await setDoc(doc(db, 'users', uid, 'depositRequests', deposit.id), {
       userId: uid,
       referenceCode: deposit.referenceCode.slice(0, 32),
-      utr: deposit.utr.replace(/\D/g, '').slice(0, 12),
+      utr: deposit.utr.replace(/[^a-zA-Z0-9]/g, '').slice(0, 22),
       upiId: deposit.upiId.slice(0, 80),
       amount: Math.round(deposit.amount * 100) / 100,
       status: deposit.status,
@@ -395,6 +400,7 @@ export async function saveDepositRequestToFirestore(
         typeof deposit.smsAmount === 'number' && Number.isFinite(deposit.smsAmount) && deposit.smsAmount >= 0
           ? Math.round(deposit.smsAmount * 100) / 100
           : 0,
+      methodKind: deposit.methodKind === 'bank' ? 'bank' : 'upi',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });

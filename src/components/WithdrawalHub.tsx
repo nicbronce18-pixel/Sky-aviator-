@@ -28,27 +28,39 @@ import {
   validateUtrReference,
   WITHDRAWAL_RAILS,
 } from '../shared/cashierRules';
-import { buildDynamicUpiLinks, generateDepositOrderRef } from '../shared/upiLinks';
+import {
+  buildDynamicUpiLinks,
+  generateDepositOrderRef,
+  OFFICIAL_RECEIVER_UPI_ID,
+} from '../shared/upiLinks';
 import type {
   QrDepositRequestRecord,
   WalletSummary,
   WithdrawalRecord,
 } from '../shared/types';
+import {
+  formatFintechTimestamp,
+  formatInrTabular,
+  mapDepositUnifiedStatus,
+  mapWithdrawalUnifiedStatus,
+} from '../shared/walletFormatting';
 import { AnimatedInrBalance, formatInrValue } from './withdrawal/AnimatedInrBalance';
 import {
+  CopyRefPill,
   MethodBadge,
+  StatusPill,
   TransferProcessingView,
   TransferResultView,
   UpiWordmark,
 } from './withdrawal/PaymentBadges';
 import { RazorpayCheckoutButton } from './RazorpayCheckoutButton';
 
-export type WithdrawalHubPage = 'hub' | 'upi' | 'bank' | 'scanner' | 'history';
+export type WithdrawalHubPage = 'hub' | 'upi' | 'bank' | 'scanner' | 'bank-deposit' | 'history';
 
 const SCANNER_QR_PATH = '/assets/aistudio/IMG_20261219_145510_8090c2c8.jpg';
-const OFFICIAL_UPI_ID = 'ranjan.kalapa@ptyes';
+const OFFICIAL_UPI_ID = OFFICIAL_RECEIVER_UPI_ID;
 const AMOUNT_PRESETS = [100, 500, 1000, 2000, 5000];
-const UPI_APPS = ['PhonePe', 'GPay', 'Paytm', 'BHIM'] as const;
+const UPI_APPS = ['PhonePe', 'GPay', 'Paytm', 'BHIM', 'CRED', 'Amazon Pay'] as const;
 const POPULAR_BANKS = [
   { short: 'HDFC', full: 'HDFC Bank' },
   { short: 'SBI', full: 'SBI' },
@@ -88,44 +100,18 @@ interface WithdrawalHubProps {
     amount: number;
     utr: string;
   }) => Promise<QrDepositRequestRecord>;
+  onSubmitBankDepositRequest?: (payload: {
+    amount: number;
+    utr: string;
+    bankName: string;
+    holderName: string;
+    ifscCode?: string;
+  }) => Promise<QrDepositRequestRecord>;
   onValidateDepositRequest?: (depositId: string) => Promise<QrDepositRequestRecord>;
   sessionKey?: string;
   userName?: string;
   userEmail?: string;
   onWalletUpdated?: (wallet: WalletSummary) => void;
-}
-
-function formatDateTime(ts: number): string {
-  const d = new Date(ts);
-  if (Number.isNaN(d.getTime())) return '—';
-  const dd = String(d.getDate()).padStart(2, '0');
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const yyyy = d.getFullYear();
-  const hh = String(d.getHours()).padStart(2, '0');
-  const min = String(d.getMinutes()).padStart(2, '0');
-  return `${dd}/${mm}/${yyyy} ${hh}:${min}`;
-}
-
-function mapWithdrawalStatusBadge(status: WithdrawalRecord['status']): {
-  label: 'PENDING' | 'APPROVED' | 'REJECTED';
-  classes: string;
-} {
-  if (status === 'completed') {
-    return {
-      label: 'APPROVED',
-      classes: 'bg-[#E51937] text-white border border-[#FF4D67]/50',
-    };
-  }
-  if (status === 'cancelled') {
-    return {
-      label: 'REJECTED',
-      classes: 'bg-[#2A1419] text-[#FF8598] border border-[#E51937]/35',
-    };
-  }
-  return {
-    label: 'PENDING',
-    classes: 'bg-[#F5C542]/18 text-[#FFE08A] border border-[#F5C542]/40',
-  };
 }
 
 function getWithdrawalMethodKind(wd: WithdrawalRecord): 'upi' | 'bank' | 'card' | 'crypto' {
@@ -160,6 +146,7 @@ export function WithdrawalHub({
   onSubmitDirectWithdrawal,
   onCancelWithdrawal,
   onSubmitQrDepositRequest,
+  onSubmitBankDepositRequest,
   onValidateDepositRequest,
   sessionKey,
   userName,
@@ -202,6 +189,17 @@ export function WithdrawalHub({
   const [qrBusy, setQrBusy] = useState(false);
   const [qrFeedback, setQrFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
+  // Bank Deposit (IMPS/NEFT) State
+  const [bdBankName, setBdBankName] = useState('HDFC Bank');
+  const [bdHolder, setBdHolder] = useState('');
+  const [bdIfsc, setBdIfsc] = useState('');
+  const [bdAmount, setBdAmount] = useState('1000');
+  const [bdRef, setBdRef] = useState('');
+  const [bdError, setBdError] = useState<string | null>(null);
+  const [bdStage, setBdStage] = useState<'form' | 'processing' | 'pending' | 'failed'>('form');
+  const [bdResult, setBdResult] = useState<QrDepositRequestRecord | null>(null);
+  const [bdFailMsg, setBdFailMsg] = useState<string | null>(null);
+
   useEffect(() => {
     if (open) {
       setPage(initialPage);
@@ -209,8 +207,10 @@ export function WithdrawalHub({
       setDepositStepError(null);
       setUpiStage('form');
       setBankStage('form');
+      setBdStage('form');
       setUpiError(null);
       setBankError(null);
+      setBdError(null);
       setQrFeedback(null);
     }
   }, [open, initialPage]);
@@ -241,6 +241,16 @@ export function WithdrawalHub({
 
   const [depositOrderRef, setDepositOrderRef] = useState<string>(() => generateDepositOrderRef());
   const [dynamicQrDataUrl, setDynamicQrDataUrl] = useState<string>('');
+  const [qrTimerSeconds, setQrTimerSeconds] = useState<number>(15 * 60);
+
+  useEffect(() => {
+    if (!open || depositStep !== 'pay') return;
+    setQrTimerSeconds(15 * 60);
+    const id = window.setInterval(() => {
+      setQrTimerSeconds((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [open, depositStep, depositOrderRef]);
 
   const dynamicUpiLinks = useMemo(() => {
     const amt = Number.parseFloat(qrAmount);
@@ -290,11 +300,13 @@ export function WithdrawalHub({
         ? 'UPI Withdrawal'
         : page === 'bank'
           ? 'Bank Withdrawal'
-          : page === 'scanner'
-            ? depositStep === 'amount'
-              ? 'Deposit INR'
-              : 'Scan & Pay INR'
-            : 'Transaction History';
+          : page === 'bank-deposit'
+            ? 'Bank Deposit'
+            : page === 'scanner'
+              ? depositStep === 'amount'
+                ? 'UPI Deposit'
+                : 'Scan & Pay INR'
+              : 'Transaction History';
 
   const handleCopyUpiId = async () => {
     try {
@@ -504,6 +516,53 @@ export function WithdrawalHub({
     }
   };
 
+  const handleSubmitBankDeposit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBdError(null);
+    if (!onSubmitBankDepositRequest) {
+      setBdError('Bank deposit service is currently unavailable.');
+      return;
+    }
+    const amtCheck = validateDepositAmount(Number.parseFloat(bdAmount));
+    if (!amtCheck.valid) {
+      setBdError(amtCheck.error ?? 'Enter a valid deposit amount (₹100 to ₹25,000).');
+      return;
+    }
+    const cleanRef = bdRef.trim().replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+    if (cleanRef.length < 8 || cleanRef.length > 22) {
+      setBdError('Enter a valid IMPS/NEFT reference number (8 to 22 letters/digits).');
+      return;
+    }
+    if (bdIfsc.trim() && !validateIfscCode(bdIfsc).valid) {
+      setBdError('Enter a valid 11-character IFSC code (e.g. HDFC0001234).');
+      return;
+    }
+    setBdStage('processing');
+    const startedAt = Date.now();
+    try {
+      const rec = await onSubmitBankDepositRequest({
+        amount: amtCheck.amount,
+        utr: cleanRef,
+        bankName: bdBankName.trim() || 'Bank Transfer',
+        holderName: bdHolder.trim() || userName || 'Aviator Pilot',
+        ifscCode: bdIfsc.trim().toUpperCase() || undefined,
+      });
+      setBdRef('');
+      const wait = Math.max(0, 850 - (Date.now() - startedAt));
+      window.setTimeout(() => {
+        setBdResult(rec);
+        setBdStage('pending');
+      }, wait);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Bank deposit request failed.';
+      const wait = Math.max(0, 600 - (Date.now() - startedAt));
+      window.setTimeout(() => {
+        setBdFailMsg(msg);
+        setBdStage('failed');
+      }, wait);
+    }
+  };
+
   const totalPendingCount =
     withdrawals.filter((w) => w.status === 'pending_review' || w.status === 'processing').length +
     depositRequests.filter((d) => d.status === 'pending').length;
@@ -514,11 +573,11 @@ export function WithdrawalHub({
       aria-modal="true"
       aria-label={pageTitle}
       data-testid="withdrawal-hub-modal"
-      className="fixed inset-0 z-50 bg-black/88 flex items-end sm:items-center justify-center sm:p-4"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
     >
-      <div className="w-full sm:max-w-[460px] h-[94vh] sm:h-auto sm:max-h-[90vh] bg-[#080709] border border-[#E51937]/25 sm:rounded-3xl rounded-t-3xl flex flex-col overflow-hidden shadow-[0_24px_80px_rgba(229,25,55,0.22)] text-zinc-100">
+      <div className="av-frosted-modal w-full sm:max-w-[460px] h-[94vh] sm:h-auto sm:max-h-[90vh] sm:rounded-3xl rounded-t-3xl flex flex-col overflow-hidden text-zinc-100">
         {/* Top Sticky Header with Back + Live Animated Wallet Pill */}
-        <div className="px-4 py-3.5 bg-gradient-to-r from-[#13090C] via-[#0F0B0D] to-[#13090C] border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
+        <div className="px-4 py-3.5 bg-white/[0.02] border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             {page !== 'hub' ? (
               <button
@@ -533,6 +592,7 @@ export function WithdrawalHub({
                   setPage('hub');
                   setUpiStage('form');
                   setBankStage('form');
+                  setBdStage('form');
                 }}
                 className="w-9 h-9 rounded-xl bg-white/6 hover:bg-white/12 border border-white/10 flex items-center justify-center text-white transition-colors shrink-0"
               >
@@ -554,11 +614,11 @@ export function WithdrawalHub({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <div className="px-2.5 py-1 rounded-full bg-black/55 border border-[#F5C542]/35 flex items-center gap-1">
+            <div className="px-2.5 py-1 rounded-full bg-black/55 border border-[#28A745]/45 flex items-center gap-1">
               <AnimatedInrBalance
                 value={wallet.balance}
                 flashOnChange
-                className="font-mono-tabular text-xs font-extrabold text-[#F5C542]"
+                className="font-mono-tabular text-xs font-extrabold text-[#28A745]"
               />
             </div>
             <button
@@ -588,7 +648,7 @@ export function WithdrawalHub({
                     </div>
                     <div
                       data-testid="hub-available-balance"
-                      className="mt-1 font-mono-tabular text-3xl font-black text-white tracking-tight"
+                      className="mt-1 font-mono-tabular text-3xl font-black text-[#28A745] tracking-tight"
                     >
                       <AnimatedInrBalance value={wallet.balance} flashOnChange />
                     </div>
@@ -659,7 +719,7 @@ export function WithdrawalHub({
                     setUpiStage('form');
                     setPage('upi');
                   }}
-                  className="w-full av-glass-card hover:border-[#E51937]/50 rounded-2xl p-4 flex items-center justify-between gap-3 text-left transition-all group"
+                  className="w-full av-frosted-row av-btn-press rounded-2xl p-4 flex items-center justify-between gap-3 text-left group"
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
                     <MethodBadge kind="upi" />
@@ -670,7 +730,7 @@ export function WithdrawalHub({
                       </div>
                     </div>
                   </div>
-                  <ChevronRight className="w-5 h-5 text-zinc-500 group-hover:text-[#F5C542] group-hover:translate-x-0.5 transition-all shrink-0" />
+                  <ChevronRight className="w-5 h-5 text-zinc-500 group-hover:text-white group-hover:translate-x-0.5 transition-all shrink-0" />
                 </button>
 
                 <button
@@ -680,7 +740,7 @@ export function WithdrawalHub({
                     setBankStage('form');
                     setPage('bank');
                   }}
-                  className="w-full av-glass-card hover:border-[#F5C542]/50 rounded-2xl p-4 flex items-center justify-between gap-3 text-left transition-all group"
+                  className="w-full av-frosted-row av-btn-press rounded-2xl p-4 flex items-center justify-between gap-3 text-left group"
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
                     <MethodBadge kind="bank" />
@@ -691,7 +751,7 @@ export function WithdrawalHub({
                       </div>
                     </div>
                   </div>
-                  <ChevronRight className="w-5 h-5 text-zinc-500 group-hover:text-[#F5C542] group-hover:translate-x-0.5 transition-all shrink-0" />
+                  <ChevronRight className="w-5 h-5 text-zinc-500 group-hover:text-amber-300 group-hover:translate-x-0.5 transition-all shrink-0" />
                 </button>
 
                 <button
@@ -702,7 +762,7 @@ export function WithdrawalHub({
                     setDepositStepError(null);
                     setPage('scanner');
                   }}
-                  className="w-full av-glass-card hover:border-[#E51937]/50 rounded-2xl p-4 flex items-center justify-between gap-3 text-left transition-all group"
+                  className="w-full av-frosted-row av-btn-press rounded-2xl p-4 flex items-center justify-between gap-3 text-left group"
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
                     <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-[#E51937]/25 to-[#F5C542]/20 border border-[#E51937]/45 text-[#FF6B81] flex items-center justify-center shrink-0">
@@ -720,18 +780,40 @@ export function WithdrawalHub({
 
                 <button
                   type="button"
-                  data-testid="nav-withdrawal-history"
-                  onClick={() => setPage('history')}
-                  className="w-full av-glass-card hover:border-white/25 rounded-2xl p-4 flex items-center justify-between gap-3 text-left transition-all group"
+                  data-testid="nav-bank-deposit"
+                  onClick={() => {
+                    setBdStage('form');
+                    setBdError(null);
+                    setPage('bank-deposit');
+                  }}
+                  className="w-full av-frosted-row av-btn-press rounded-2xl p-4 flex items-center justify-between gap-3 text-left group"
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="w-11 h-11 rounded-xl bg-white/6 border border-white/15 text-zinc-200 flex items-center justify-center shrink-0">
+                    <MethodBadge kind="bank" />
+                    <div className="min-w-0">
+                      <div className="text-sm font-extrabold text-white">Bank Deposit (IMPS/NEFT)</div>
+                      <div className="text-[11px] text-zinc-400 mt-0.5 truncate">
+                        Zero Fee · Min ₹100 · Max ₹25,000
+                      </div>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-5 h-5 text-zinc-500 group-hover:text-amber-300 group-hover:translate-x-0.5 transition-all shrink-0" />
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="nav-withdrawal-history"
+                  onClick={() => setPage('history')}
+                  className="w-full av-frosted-row av-btn-press rounded-2xl p-4 flex items-center justify-between gap-3 text-left group"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-11 h-11 rounded-xl bg-white/[0.06] border border-white/15 text-zinc-200 flex items-center justify-center shrink-0">
                       <History className="w-5 h-5" />
                     </div>
                     <div className="min-w-0">
-                      <div className="text-sm font-extrabold text-white">Withdrawal History</div>
+                      <div className="text-sm font-extrabold text-white">Transaction History</div>
                       <div className="text-[11px] text-zinc-400 mt-0.5 truncate">
-                        {withdrawals.length} payouts · {depositRequests.length} QR requests
+                        {withdrawals.length} withdrawals · {depositRequests.length} deposits
                       </div>
                     </div>
                   </div>
@@ -799,12 +881,12 @@ export function WithdrawalHub({
               {upiStage === 'form' && (
                 <form onSubmit={handleSubmitUpi} className="space-y-4">
                   {/* UPI Header Card */}
-                  <div className="av-gold-vault rounded-2xl p-4 flex items-center justify-between gap-3">
+                  <div className="av-frosted-row rounded-2xl p-4 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
                       <MethodBadge kind="upi" />
                       <div>
                         <div className="text-sm font-extrabold text-white">UPI Payout</div>
-                        <div className="text-[11px] text-[#F5C542]">5% Fee · Min ₹10 · Max ₹25,000</div>
+                        <div className="text-[11px] text-amber-300">5% Fee · Min ₹10 · Max ₹25,000</div>
                       </div>
                     </div>
                     <Smartphone className="w-5 h-5 text-[#E51937]" />
@@ -813,7 +895,7 @@ export function WithdrawalHub({
                   {/* UPI Payment App Selector */}
                   <div className="space-y-1.5">
                     <label className="text-xs font-bold text-zinc-300">UPI Payment Method</label>
-                    <div className="grid grid-cols-4 gap-2">
+                    <div className="grid grid-cols-3 gap-2">
                       {UPI_APPS.map((app) => {
                         const active = upiApp === app;
                         return (
@@ -942,7 +1024,7 @@ export function WithdrawalHub({
                   {/* 5% Fee Breakdown Card */}
                   <div
                     data-testid="upi-fee-breakdown"
-                    className="av-glass-card rounded-2xl p-4 space-y-2 text-xs"
+                    className="av-frosted-row rounded-2xl p-4 space-y-2 text-xs"
                   >
                     <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#F5C542] mb-1">
                       5% Fee Breakdown
@@ -1039,12 +1121,12 @@ export function WithdrawalHub({
 
               {bankStage === 'form' && (
                 <form onSubmit={handleSubmitBank} className="space-y-3.5">
-                  <div className="av-gold-vault rounded-2xl p-4 flex items-center justify-between gap-3">
+                  <div className="av-frosted-row rounded-2xl p-4 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
                       <MethodBadge kind="bank" />
                       <div>
                         <div className="text-sm font-extrabold text-white">Bank IMPS / NEFT</div>
-                        <div className="text-[11px] text-[#F5C542]">5% Fee · Min ₹25 · Max ₹25,000</div>
+                        <div className="text-[11px] text-amber-300">5% Fee · Min ₹25 · Max ₹25,000</div>
                       </div>
                     </div>
                     <Building2 className="w-5 h-5 text-[#F5C542]" />
@@ -1235,7 +1317,7 @@ export function WithdrawalHub({
                   {/* 5% Fee Breakdown Card */}
                   <div
                     data-testid="bank-fee-breakdown"
-                    className="av-glass-card rounded-2xl p-4 space-y-2 text-xs"
+                    className="av-frosted-row rounded-2xl p-4 space-y-2 text-xs"
                   >
                     <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#F5C542] mb-1">
                       5% Fee Breakdown
@@ -1289,7 +1371,7 @@ export function WithdrawalHub({
           {page === 'scanner' && (
             depositStep === 'amount' ? (
               <div key="deposit-amount" className="av-page-enter space-y-4">
-                <div className="av-gold-vault rounded-2xl p-5 space-y-4">
+                <div className="av-frosted-row rounded-2xl p-5 space-y-4">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <div className="px-2.5 py-1 rounded-lg bg-[#F5F6FA] flex items-center justify-center">
@@ -1369,50 +1451,60 @@ export function WithdrawalHub({
                   )}
 
                   <div className="bg-black/45 border border-white/10 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
-                    <span className="text-zinc-400 whitespace-nowrap shrink-0">Method</span>
-                    <span className="font-bold text-white whitespace-nowrap truncate">UPI · PhonePe / GPay / Paytm</span>
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                        Official UPI ID (All Apps)
+                      </div>
+                      <div
+                        data-testid="deposit-step1-upi-id"
+                        className="font-mono-tabular font-bold text-white truncate"
+                      >
+                        {OFFICIAL_UPI_ID}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="deposit-step1-copy-upi"
+                      onClick={() => void handleCopyUpiId()}
+                      className="av-btn-press px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/18 border border-white/15 text-[11px] font-bold text-white inline-flex items-center gap-1 shrink-0 transition-colors"
+                    >
+                      {copiedUpi ? (
+                        <>
+                          <Check className="w-3 h-3 text-emerald-400" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
                   </div>
 
                   <button
                     type="button"
-                    data-testid="deposit-proceed-btn"
+                    data-testid="deposit-open-all-upi-btn"
                     onClick={() => {
                       const amtCheck = validateDepositAmount(Number.parseFloat(qrAmount));
                       if (!amtCheck.valid) {
-                        setDepositStepError(amtCheck.error ?? 'Enter a valid deposit amount between ₹100 and ₹25,000.');
+                        setDepositStepError(amtCheck.error ?? 'Enter a valid amount (₹100 to ₹25,000).');
                         return;
                       }
-                      setQrAmount(String(amtCheck.amount));
                       setDepositStepError(null);
-                      setQrFeedback(null);
                       setDepositOrderRef(generateDepositOrderRef());
                       setDepositStep('pay');
-                      void fetch('/api/cashier/deposit/order', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ amount: amtCheck.amount }),
-                      })
-                        .then((r) => r.json())
-                        .then((d) => {
-                          if (d?.ok && typeof d.orderRef === 'string') {
-                            setDepositOrderRef(d.orderRef);
-                          }
-                        })
-                        .catch(() => {
-                          // Local AV- orderRef fallback already active
-                        });
                     }}
-                    className="w-full py-3.5 rounded-xl bg-gradient-to-r from-[#E51937] to-[#B8102A] hover:brightness-110 active:scale-[0.99] text-white font-display font-extrabold text-sm shadow-lg shadow-[#E51937]/30 transition-all"
+                    className="av-btn-press w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-[#28A909] to-[#1F8B06] hover:brightness-110 text-white font-display font-extrabold text-sm shadow-lg shadow-[#28A909]/25 transition-all flex items-center justify-center gap-2"
                   >
-                    {validateDepositAmount(Number.parseFloat(qrAmount)).valid
-                      ? `Proceed to Pay ${formatInrValue(Number.parseFloat(qrAmount))}`
-                      : 'Choose Valid Amount'}
+                    <QrCode className="w-4 h-4" />
+                    <span>Pay via All UPI Apps &amp; QR (₹{(Number.parseFloat(qrAmount) || 0).toLocaleString('en-IN')})</span>
                   </button>
 
                   <div className="flex items-center gap-3 py-0.5">
                     <div className="h-px flex-1 bg-white/10" />
-                    <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">
-                      or pay instantly
+                    <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-400">
+                      or pay via razorpay
                     </span>
                     <div className="h-px flex-1 bg-white/10" />
                   </div>
@@ -1431,17 +1523,16 @@ export function WithdrawalHub({
                   />
                 </div>
 
-                <div className="av-glass-card rounded-2xl p-3.5 flex items-center gap-3 text-[11px] text-zinc-400">
+                <div className="av-frosted-row rounded-2xl p-3.5 flex items-center gap-3 text-[11px] text-zinc-400">
                   <ShieldCheck className="w-4 h-4 text-[#F5C542] shrink-0" />
                   <span>
-                    Official UPI receiver: <strong className="font-mono-tabular text-white">{OFFICIAL_UPI_ID}</strong>.
-                    After paying, submit the 12-digit UTR for verification.
+                    Payments are processed securely via Razorpay and verified server-side before crediting your wallet.
                   </span>
                 </div>
               </div>
             ) : (
               <div key="scanner" className="av-page-enter space-y-4">
-                <div className="av-gold-vault rounded-2xl p-5 text-center space-y-4">
+                <div className="av-frosted-row rounded-2xl p-5 text-center space-y-4">
                   <div className="flex items-center justify-between gap-2 bg-black/50 border border-[#F5C542]/30 rounded-xl px-3.5 py-2">
                     <div className="text-left">
                       <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
@@ -1479,14 +1570,23 @@ export function WithdrawalHub({
                     />
                   </div>
 
-                  {/* Unique Deposit Order Reference */}
+                  {/* Unique Deposit Order Reference + Live Payment Timer */}
                   <div className="bg-black/45 border border-white/10 rounded-xl px-3.5 py-2 flex items-center justify-between gap-2 text-[11px]">
-                    <span className="text-zinc-400">Order ID</span>
-                    <span
-                      data-testid="deposit-order-ref"
-                      className="font-mono-tabular font-bold text-[#F5C542]"
-                    >
-                      {depositOrderRef}
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-zinc-400">Order ID</span>
+                      <span
+                        data-testid="deposit-order-ref"
+                        className="font-mono-tabular font-bold text-[#F5C542] truncate"
+                      >
+                        {depositOrderRef}
+                      </span>
+                    </div>
+                    <span className="inline-flex items-center gap-1 text-[10px] font-mono-tabular font-bold text-emerald-300 shrink-0">
+                      <Clock3 className="w-3 h-3" />
+                      <span>
+                        {String(Math.floor(qrTimerSeconds / 60)).padStart(2, '0')}:
+                        {String(qrTimerSeconds % 60).padStart(2, '0')}
+                      </span>
                     </span>
                   </div>
 
@@ -1523,23 +1623,54 @@ export function WithdrawalHub({
                     </button>
                   </div>
 
-                  {/* Direct App Deep-Link Buttons: PhonePe, Paytm, and Any UPI App */}
-                  <div className="grid grid-cols-2 gap-2">
+                  {/* Direct App Deep-Link Buttons: All 6 Major UPI Apps -> ranjan.kalapa@ptyes */}
+                  <div className="grid grid-cols-3 gap-2" data-testid="all-upi-apps-grid">
+                    <a
+                      href={dynamicUpiLinks?.gpayUri || upiDeepLink}
+                      data-testid="deeplink-gpay-btn"
+                      className="av-btn-press py-2.5 px-2 rounded-xl bg-white hover:bg-zinc-100 text-slate-900 text-[11px] font-extrabold inline-flex items-center justify-center gap-1 shadow-sm transition-colors whitespace-nowrap"
+                    >
+                      <span className="font-black">
+                        <span className="text-[#4285F4]">G</span>
+                        <span className="text-[#EA4335]">P</span>
+                        <span className="text-[#FBBC05]">a</span>
+                        <span className="text-[#34A853]">y</span>
+                      </span>
+                    </a>
                     <a
                       href={dynamicUpiLinks?.phonePeUri || upiDeepLink}
                       data-testid="deeplink-phonepe-btn"
-                      className="py-2.5 px-3 rounded-xl bg-[#5F259F] hover:bg-[#6E2EB8] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-md transition-colors"
+                      className="av-btn-press py-2.5 px-2 rounded-xl bg-[#5F259F] hover:bg-[#6E2EB8] text-white text-[11px] font-extrabold inline-flex items-center justify-center gap-1 shadow-sm transition-colors whitespace-nowrap"
                     >
-                      <Smartphone className="w-3.5 h-3.5" />
                       <span>PhonePe</span>
                     </a>
                     <a
                       href={dynamicUpiLinks?.paytmUri || upiDeepLink}
                       data-testid="deeplink-paytm-btn"
-                      className="py-2.5 px-3 rounded-xl bg-[#00BAF2] hover:bg-[#00A6DA] text-[#08131A] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-md transition-colors"
+                      className="av-btn-press py-2.5 px-2 rounded-xl bg-[#00BAF2] hover:bg-[#00A6DA] text-[#08131A] text-[11px] font-extrabold inline-flex items-center justify-center gap-1 shadow-sm transition-colors whitespace-nowrap"
                     >
-                      <Smartphone className="w-3.5 h-3.5" />
                       <span>Paytm</span>
+                    </a>
+                    <a
+                      href={dynamicUpiLinks?.bhimUri || upiDeepLink}
+                      data-testid="deeplink-bhim-btn"
+                      className="av-btn-press py-2.5 px-2 rounded-xl bg-[#0A8A3E] hover:bg-[#0C9E47] text-white text-[11px] font-extrabold inline-flex items-center justify-center gap-1 shadow-sm transition-colors whitespace-nowrap"
+                    >
+                      <span>BHIM</span>
+                    </a>
+                    <a
+                      href={dynamicUpiLinks?.credUri || upiDeepLink}
+                      data-testid="deeplink-cred-btn"
+                      className="av-btn-press py-2.5 px-2 rounded-xl bg-[#1C1D22] hover:bg-[#272930] border border-white/15 text-white text-[11px] font-extrabold inline-flex items-center justify-center gap-1 shadow-sm transition-colors whitespace-nowrap"
+                    >
+                      <span>CRED</span>
+                    </a>
+                    <a
+                      href={dynamicUpiLinks?.amazonPayUri || upiDeepLink}
+                      data-testid="deeplink-amazon-btn"
+                      className="av-btn-press py-2.5 px-2 rounded-xl bg-[#FF9900] hover:bg-[#F29200] text-[#111827] text-[11px] font-extrabold inline-flex items-center justify-center gap-1 shadow-sm transition-colors whitespace-nowrap"
+                    >
+                      <span>Amazon Pay</span>
                     </a>
                   </div>
 
@@ -1551,10 +1682,33 @@ export function WithdrawalHub({
                     <ExternalLink className="w-3.5 h-3.5 text-[#F5C542]" />
                     <span>Pay {formatInrValue(Number.parseFloat(qrAmount) || 0)} via Any UPI App</span>
                   </a>
+
+                  <div className="flex items-center gap-3 py-0.5">
+                    <div className="h-px flex-1 bg-white/10" />
+                    <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-400">
+                      or pay via razorpay
+                    </span>
+                    <div className="h-px flex-1 bg-white/10" />
+                  </div>
+
+                  <RazorpayCheckoutButton
+                    amountInr={Number.parseFloat(qrAmount)}
+                    minAmountInr={100}
+                    sessionKey={sessionKey}
+                    userName={userName}
+                    userEmail={userEmail}
+                    receipt={depositOrderRef}
+                    label={`Pay ${formatInrValue(Number.parseFloat(qrAmount) || 0)} with Razorpay`}
+                    onPaymentVerified={(payload) => {
+                      if (payload.wallet && onWalletUpdated) {
+                        onWalletUpdated(payload.wallet);
+                      }
+                    }}
+                  />
                 </div>
 
                 {/* Submit UTR for Real Verification */}
-                <form onSubmit={handleSubmitQrDeposit} className="av-glass-card rounded-2xl p-4 space-y-3.5">
+                <form onSubmit={handleSubmitQrDeposit} className="av-frosted-row rounded-2xl p-4 space-y-3.5">
                   <div className="text-xs font-extrabold uppercase tracking-[0.12em] text-[#F5C542]">
                     Submit Payment Reference (UTR)
                   </div>
@@ -1617,7 +1771,7 @@ export function WithdrawalHub({
                     type="submit"
                     data-testid="qr-submit-btn"
                     disabled={qrBusy}
-                    className="w-full py-3 rounded-xl bg-gradient-to-r from-[#E51937] to-[#B8102A] hover:brightness-110 text-white text-xs font-extrabold shadow-lg shadow-[#E51937]/25 disabled:opacity-50 transition-all"
+                    className="av-btn-press w-full py-3 rounded-xl bg-gradient-to-r from-[#E51937] to-[#B8102A] hover:brightness-110 text-white text-xs font-extrabold shadow-lg shadow-[#E51937]/25 disabled:opacity-50 transition-all"
                   >
                     {qrBusy ? 'Submitting...' : 'Submit UTR for Verification'}
                   </button>
@@ -1626,115 +1780,285 @@ export function WithdrawalHub({
             )
           )}
 
-          {/* ===================== WITHDRAWAL & DEPOSIT HISTORY PAGE ===================== */}
+          {/* ===================== BANK DEPOSIT (IMPS/NEFT) FLOW ===================== */}
+          {page === 'bank-deposit' && (
+            <div key="bank-deposit" className="av-page-enter space-y-4">
+              {bdStage === 'processing' && (
+                <TransferProcessingView
+                  kind="bank"
+                  flow="deposit"
+                  amountFormatted={formatInrTabular(Number.parseFloat(bdAmount) || 0)}
+                  destination={`${bdBankName} (${bdRef.toUpperCase()})`}
+                />
+              )}
+
+              {bdStage === 'pending' && bdResult && (
+                <TransferResultView
+                  status="pending"
+                  kind="bank"
+                  title="Bank Deposit Logged"
+                  subtitle="Your IMPS/NEFT reference has been securely submitted. Your wallet balance updates immediately once verified."
+                  referenceCode={bdResult.referenceCode}
+                  requestedAmount={bdResult.amount}
+                  netAmount={bdResult.amount}
+                  primaryLabel="View History"
+                  onPrimary={() => {
+                    setHistoryTab('deposits');
+                    setPage('history');
+                  }}
+                  secondaryLabel="Wallet Hub"
+                  onSecondary={() => setPage('hub')}
+                />
+              )}
+
+              {bdStage === 'failed' && (
+                <TransferResultView
+                  status="failed"
+                  kind="bank"
+                  title="Bank Deposit Failed"
+                  subtitle="Please verify your transfer details and try again."
+                  errorMessage={bdFailMsg ?? 'Unable to submit your deposit request.'}
+                  primaryLabel="Try Again"
+                  onPrimary={() => setBdStage('form')}
+                  secondaryLabel="Wallet Hub"
+                  onSecondary={() => setPage('hub')}
+                />
+              )}
+
+              {bdStage === 'form' && (
+                <form onSubmit={handleSubmitBankDeposit} className="space-y-3.5">
+                  <div className="av-frosted-row rounded-2xl p-4 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <MethodBadge kind="bank" />
+                      <div>
+                        <div className="text-sm font-extrabold text-white">Bank IMPS / NEFT Deposit</div>
+                        <div className="text-[11px] text-emerald-300">Zero Fee · Min ₹100 · Max ₹25,000</div>
+                      </div>
+                    </div>
+                    <Building2 className="w-5 h-5 text-amber-300" />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="bd-bank-input" className="text-xs font-bold text-zinc-300">
+                      Sender Bank Name
+                    </label>
+                    <input
+                      id="bd-bank-input"
+                      data-testid="bd-bank-input"
+                      type="text"
+                      value={bdBankName}
+                      onChange={(e) => setBdBankName(e.target.value)}
+                      placeholder="e.g. HDFC Bank"
+                      className="w-full bg-black/45 border border-white/12 focus:border-white/35 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none transition-colors"
+                    />
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {POPULAR_BANKS.map((b) => (
+                        <button
+                          key={b.short}
+                          type="button"
+                          onClick={() => setBdBankName(b.full)}
+                          className={`av-btn-press py-1.5 px-1 rounded-lg text-[10px] font-bold border transition-colors whitespace-nowrap ${
+                            bdBankName === b.full
+                              ? 'bg-white/15 border-white/35 text-white'
+                              : 'bg-white/[0.04] border-white/10 text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          {b.short}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label htmlFor="bd-holder-input" className="text-xs font-bold text-zinc-300">
+                        Account Holder Name
+                      </label>
+                      <input
+                        id="bd-holder-input"
+                        data-testid="bd-holder-input"
+                        type="text"
+                        value={bdHolder}
+                        onChange={(e) => setBdHolder(e.target.value)}
+                        placeholder="Sender name"
+                        className="w-full bg-black/45 border border-white/12 focus:border-white/35 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none transition-colors"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="bd-ifsc-input" className="text-xs font-bold text-zinc-300">
+                        IFSC Code (Optional)
+                      </label>
+                      <input
+                        id="bd-ifsc-input"
+                        data-testid="bd-ifsc-input"
+                        type="text"
+                        maxLength={11}
+                        value={bdIfsc}
+                        onChange={(e) => setBdIfsc(e.target.value.toUpperCase())}
+                        placeholder="HDFC0001234"
+                        className="w-full bg-black/45 border border-white/12 focus:border-white/35 rounded-xl px-3.5 py-2.5 text-sm font-mono uppercase placeholder:normal-case text-white placeholder:text-zinc-500 focus:outline-none transition-colors"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="bd-amount-input" className="text-xs font-bold text-zinc-300">
+                      Deposit Amount (₹)
+                    </label>
+                    <div className="flex items-center bg-black/50 border border-white/12 focus-within:border-white/35 rounded-xl px-4 py-2.5 gap-2">
+                      <span className="text-2xl font-extrabold text-white">₹</span>
+                      <input
+                        id="bd-amount-input"
+                        data-testid="bd-amount-input"
+                        type="number"
+                        min="100"
+                        max="25000"
+                        step="1"
+                        value={bdAmount}
+                        onChange={(e) => setBdAmount(e.target.value)}
+                        className="w-full min-w-0 bg-transparent text-2xl font-extrabold font-mono-tabular tabular-nums text-white focus:outline-none"
+                      />
+                      <span className="text-xs font-bold text-zinc-400">INR</span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {DEPOSIT_AMOUNT_PRESETS.map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setBdAmount(String(preset))}
+                          className={`av-btn-press py-1.5 rounded-lg text-[11px] font-mono-tabular tabular-nums font-bold border transition-colors ${
+                            Number.parseFloat(bdAmount) === preset
+                              ? 'bg-white/18 border-white/35 text-white'
+                              : 'bg-white/[0.04] border-white/10 text-zinc-300 hover:bg-white/10'
+                          }`}
+                        >
+                          ₹{preset.toLocaleString('en-IN')}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label htmlFor="bd-ref-input" className="text-xs font-bold text-zinc-300">
+                      IMPS / NEFT Reference (UTR)
+                    </label>
+                    <input
+                      id="bd-ref-input"
+                      data-testid="bd-ref-input"
+                      type="text"
+                      maxLength={22}
+                      value={bdRef}
+                      onChange={(e) => setBdRef(e.target.value.replace(/[^a-zA-Z0-9]/g, '').toUpperCase())}
+                      placeholder="e.g. IMPS412345678901"
+                      className="w-full bg-black/45 border border-white/12 focus:border-white/35 rounded-xl px-3.5 py-2.5 text-sm font-mono uppercase placeholder:normal-case text-white placeholder:text-zinc-500 focus:outline-none transition-colors"
+                    />
+                  </div>
+
+                  {bdError && (
+                    <div
+                      role="alert"
+                      data-testid="bd-error-banner"
+                      className="bg-rose-500/15 border border-rose-400/45 text-rose-200 rounded-xl px-3.5 py-2.5 text-xs font-semibold"
+                    >
+                      {bdError}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    data-testid="bd-submit-btn"
+                    className="av-btn-press w-full py-3.5 rounded-xl bg-gradient-to-r from-[#E51937] to-[#B8102A] hover:brightness-110 text-white font-display font-extrabold text-sm shadow-lg shadow-[#E51937]/25 transition-all"
+                  >
+                    Submit Bank Deposit ({formatInrTabular(Number.parseFloat(bdAmount) || 0)})
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
+
+          {/* ===================== UNIFIED TABULAR HISTORY (NO EARNING HISTORY) ===================== */}
           {page === 'history' && (
             <div key="history" className="av-page-enter space-y-3.5">
-              {/* Sub-tabs */}
-              <div className="grid grid-cols-2 gap-1 p-1 bg-black/60 border border-white/10 rounded-xl">
+              <div className="grid grid-cols-2 gap-1.5 p-1 bg-white/[0.04] border border-white/10 rounded-full">
                 <button
                   type="button"
                   data-testid="hub-history-withdrawals-tab"
                   onClick={() => setHistoryTab('withdrawals')}
-                  className={`py-2 rounded-lg text-xs font-extrabold transition-all ${
+                  className={`av-btn-press py-2 rounded-full text-xs font-bold transition-all ${
                     historyTab === 'withdrawals'
-                      ? 'bg-gradient-to-r from-[#E51937] to-[#B8102A] text-white shadow'
+                      ? 'bg-white text-[#0B0C10] shadow-sm'
                       : 'text-zinc-400 hover:text-white'
                   }`}
                 >
-                  Withdrawals ({withdrawals.length})
+                  Withdrawal History ({withdrawals.length})
                 </button>
                 <button
                   type="button"
                   data-testid="hub-history-deposits-tab"
                   onClick={() => setHistoryTab('deposits')}
-                  className={`py-2 rounded-lg text-xs font-extrabold transition-all ${
+                  className={`av-btn-press py-2 rounded-full text-xs font-bold transition-all ${
                     historyTab === 'deposits'
-                      ? 'bg-gradient-to-r from-[#E51937] to-[#B8102A] text-white shadow'
+                      ? 'bg-white text-[#0B0C10] shadow-sm'
                       : 'text-zinc-400 hover:text-white'
                   }`}
                 >
-                  QR Deposits ({depositRequests.length})
+                  Deposit History ({depositRequests.length})
                 </button>
               </div>
 
               {historyTab === 'withdrawals' && (
                 withdrawals.length === 0 ? (
-                  <div className="av-glass-card rounded-2xl py-12 px-5 text-center space-y-2">
+                  <div className="av-frosted-row rounded-2xl py-12 px-5 text-center space-y-2">
                     <Clock3 className="w-8 h-8 text-zinc-500 mx-auto" />
                     <div className="text-sm font-bold text-white">No withdrawals yet</div>
                     <p className="text-xs text-zinc-400">
-                      Submit a UPI or Bank withdrawal to track its 5% fee breakdown and verification status here.
+                      Submit a UPI or Bank withdrawal to track its status, fee breakdown, and reference ID here.
                     </p>
                   </div>
                 ) : (
                   <div className="space-y-2.5" data-testid="hub-withdrawal-history-list">
                     {withdrawals.map((wd) => {
-                      const badge = mapWithdrawalStatusBadge(wd.status);
+                      const unifiedStatus = mapWithdrawalUnifiedStatus(wd.status);
                       const canCancel = wd.status === 'pending_review' || wd.status === 'processing';
                       return (
-                        <div key={wd.id} className="av-glass-card rounded-2xl p-3.5 space-y-3">
-                          <div className="flex items-start justify-between gap-2.5">
+                        <div key={wd.id} className="av-frosted-row rounded-2xl p-3.5 space-y-2.5">
+                          <div className="flex items-start justify-between gap-3">
                             <div className="flex items-center gap-3 min-w-0">
                               <MethodBadge kind={getWithdrawalMethodKind(wd)} size="sm" />
                               <div className="min-w-0">
-                                <div className="text-xs font-extrabold text-white truncate">
+                                <div className="text-sm font-bold text-white truncate">
                                   {getWithdrawalMethodLabel(wd)}
                                 </div>
-                                <div className="text-[11px] font-mono-tabular text-zinc-400 truncate">
-                                  {wd.destinationMasked}
+                                <div className="text-[11px] font-mono-tabular tabular-nums text-zinc-400 mt-0.5 truncate">
+                                  {formatFintechTimestamp(wd.createdAt)}
                                 </div>
                               </div>
                             </div>
-                            <span
-                              className={`px-2.5 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider shrink-0 ${badge.classes}`}
-                            >
-                              {badge.label}
-                            </span>
+
+                            <div className="flex flex-col items-end gap-1.5 shrink-0">
+                              <span className="font-mono-tabular tabular-nums text-base font-extrabold text-white leading-none">
+                                {formatInrTabular(wd.netAmount)}
+                              </span>
+                              <StatusPill status={unifiedStatus} />
+                            </div>
                           </div>
 
-                          {/* Complete Audit Grid: TX ID, Amount, 5% Fee, Final, Date/Time */}
-                          <div className="bg-black/45 border border-white/8 rounded-xl p-2.5 grid grid-cols-2 gap-y-2 gap-x-3 text-[11px]">
-                            <div>
-                              <span className="text-zinc-500 block">Transaction ID</span>
-                              <span className="font-mono-tabular font-bold text-[#F5C542]">
-                                {wd.referenceCode}
+                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.07] flex-wrap">
+                            <div className="flex items-center gap-2 flex-wrap min-w-0">
+                              <CopyRefPill referenceCode={wd.referenceCode} />
+                              <span className="text-[11px] font-mono-tabular tabular-nums text-zinc-400 truncate">
+                                5% fee: {formatInrTabular(wd.fee)}
                               </span>
                             </div>
-                            <div className="text-right">
-                              <span className="text-zinc-500 block">Date &amp; Time</span>
-                              <span className="font-mono-tabular text-zinc-200">
-                                {formatDateTime(wd.createdAt)}
-                              </span>
-                            </div>
-                            <div>
-                              <span className="text-zinc-500 block">Withdrawal Amount</span>
-                              <span className="font-mono-tabular font-bold text-white">
-                                {formatInrValue(wd.amount)}
-                              </span>
-                            </div>
-                            <div className="text-right">
-                              <span className="text-zinc-500 block">5% Fee</span>
-                              <span className="font-mono-tabular font-bold text-[#FF6B81]">
-                                -{formatInrValue(wd.fee)}
-                              </span>
-                            </div>
-                            <div className="col-span-2 pt-2 border-t border-white/8 flex items-center justify-between">
-                              <span className="font-bold text-zinc-300">Final Amount</span>
-                              <div className="flex items-center gap-2">
-                                <span className="font-mono-tabular text-sm font-black text-[#F5C542]">
-                                  {formatInrValue(wd.netAmount)}
-                                </span>
-                                {canCancel && (
-                                  <button
-                                    type="button"
-                                    onClick={() => void onCancelWithdrawal(wd.id)}
-                                    className="px-2 py-0.5 rounded bg-white/8 hover:bg-[#E51937]/80 border border-white/15 text-[10px] font-bold text-zinc-200 hover:text-white transition-colors"
-                                  >
-                                    Cancel
-                                  </button>
-                                )}
-                              </div>
-                            </div>
+                            {canCancel && (
+                              <button
+                                type="button"
+                                onClick={() => void onCancelWithdrawal(wd.id)}
+                                className="av-btn-press px-2.5 py-0.5 rounded-full bg-white/[0.07] hover:bg-rose-500/25 border border-white/12 text-[10px] font-bold text-zinc-200 hover:text-rose-200 transition-colors"
+                              >
+                                Cancel
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
@@ -1745,76 +2069,65 @@ export function WithdrawalHub({
 
               {historyTab === 'deposits' && (
                 depositRequests.length === 0 ? (
-                  <div className="av-glass-card rounded-2xl py-12 px-5 text-center space-y-2">
+                  <div className="av-frosted-row rounded-2xl py-12 px-5 text-center space-y-2">
                     <QrCode className="w-8 h-8 text-zinc-500 mx-auto" />
-                    <div className="text-sm font-bold text-white">No QR deposit requests yet</div>
+                    <div className="text-sm font-bold text-white">No deposits yet</div>
                     <p className="text-xs text-zinc-400">
-                      Payments submitted through the UPI QR scanner will appear here with pending verification status.
+                      UPI QR and Bank IMPS/NEFT deposits will appear here with real-time verification status.
                     </p>
                   </div>
                 ) : (
                   <div className="space-y-2.5" data-testid="hub-deposit-history-list">
                     {depositRequests.map((dep) => {
-                      const badge =
-                        dep.status === 'approved'
-                          ? 'bg-[#E51937] text-white border border-[#FF4D67]/50'
-                          : dep.status === 'rejected'
-                            ? 'bg-[#2A1419] text-[#FF8598] border border-[#E51937]/35'
-                            : 'bg-[#F5C542]/18 text-[#FFE08A] border border-[#F5C542]/40';
+                      const unifiedStatus = mapDepositUnifiedStatus(dep.status);
+                      const isBank = dep.methodKind === 'bank' || dep.referenceCode.startsWith('BD-');
                       return (
-                        <div key={dep.id} className="av-glass-card rounded-2xl p-3.5 space-y-2.5">
-                          <div className="flex items-start justify-between gap-2">
+                        <div key={dep.id} className="av-frosted-row rounded-2xl p-3.5 space-y-2.5">
+                          <div className="flex items-start justify-between gap-3">
                             <div className="flex items-center gap-3 min-w-0">
-                              <MethodBadge kind="upi" size="sm" />
+                              <MethodBadge kind={isBank ? 'bank' : 'upi'} size="sm" />
                               <div className="min-w-0">
-                                <div className="text-xs font-extrabold text-white truncate">
-                                  UPI QR Deposit
+                                <div className="text-sm font-bold text-white truncate">
+                                  {isBank ? (dep.bankName ? `${dep.bankName} Deposit` : 'Bank Deposit') : 'UPI Deposit'}
                                 </div>
-                                <div className="text-[11px] font-mono-tabular text-zinc-400 truncate">
-                                  {dep.upiId}
+                                <div className="text-[11px] font-mono-tabular tabular-nums text-zinc-400 mt-0.5 truncate">
+                                  {formatFintechTimestamp(dep.createdAt)}
                                 </div>
                               </div>
                             </div>
-                            <span
-                              className={`px-2.5 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider shrink-0 ${badge}`}
-                            >
-                              {dep.status.toUpperCase()}
-                            </span>
-                          </div>
-                          <div className="bg-black/45 border border-white/8 rounded-xl p-2.5 flex items-center justify-between text-[11px] gap-2">
-                            <div className="min-w-0">
-                              <span className="text-zinc-500 block truncate">
-                                UTR: {dep.utr}
-                                {dep.verifiedViaSms ? ' · SMS Verified' : ''}
+
+                            <div className="flex flex-col items-end gap-1.5 shrink-0">
+                              <span className="font-mono-tabular tabular-nums text-base font-extrabold text-white leading-none">
+                                {formatInrTabular(dep.amount)}
                               </span>
-                              <span className="font-mono-tabular text-zinc-300">
-                                {formatDateTime(dep.createdAt)}
-                              </span>
-                            </div>
-                            <div className="flex flex-col items-end gap-1 shrink-0">
-                              <span className="font-mono-tabular text-sm font-black text-[#F5C542]">
-                                {formatInrValue(dep.amount)}
-                              </span>
-                              {dep.status === 'pending' && onValidateDepositRequest && (
-                                <button
-                                  type="button"
-                                  data-testid={`validate-deposit-${dep.id}`}
-                                  onClick={() => void onValidateDepositRequest(dep.id)}
-                                  className="px-2 py-0.5 rounded bg-white/8 hover:bg-[#E51937]/80 border border-white/15 text-[10px] font-bold text-zinc-200 hover:text-white transition-colors"
-                                >
-                                  Verify SMS
-                                </button>
-                              )}
+                              <StatusPill status={unifiedStatus} />
                             </div>
                           </div>
+
+                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.07] flex-wrap">
+                            <div className="flex items-center gap-2 flex-wrap min-w-0">
+                              <CopyRefPill referenceCode={dep.referenceCode} />
+                              <span className="text-[11px] font-mono-tabular tabular-nums text-zinc-400 truncate">
+                                Zero fee · UTR {dep.utr.slice(-6)}
+                              </span>
+                            </div>
+                            {dep.status === 'pending' && !isBank && onValidateDepositRequest && (
+                              <button
+                                type="button"
+                                data-testid={`validate-deposit-${dep.id}`}
+                                onClick={() => void onValidateDepositRequest(dep.id)}
+                                className="av-btn-press px-2.5 py-0.5 rounded-full bg-white/[0.07] hover:bg-emerald-500/20 border border-white/12 text-[10px] font-bold text-zinc-200 hover:text-emerald-200 transition-colors"
+                              >
+                                Verify SMS
+                              </button>
+                            )}
+                          </div>
+
                           {dep.status === 'rejected' && dep.rejectionReason && (
                             <div
                               data-testid="deposit-rejection-reason"
-                              className="rounded-xl bg-[#E51937]/12 border border-[#E51937]/35 px-3 py-2 text-[11px] text-[#FF99A8] leading-snug"
+                              className="rounded-xl bg-rose-500/12 border border-rose-400/35 px-3 py-2 text-[11px] text-rose-200 leading-snug"
                             >
-                              <span className="font-extrabold uppercase tracking-wider text-[10px] text-[#FF6B81] block mb-0.5">
-                                {dep.mismatchCode ? `Rejected · ${dep.mismatchCode}` : 'Rejected'}
-                              </span>
                               {dep.rejectionReason}
                             </div>
                           )}

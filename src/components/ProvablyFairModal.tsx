@@ -27,15 +27,63 @@ export const ProvablyFairModal: React.FC<ProvablyFairModalProps> = ({
     serverSeedHash: string;
     crashMultiplier: number;
     hmacHex: string;
+    commitmentMatched?: boolean | null;
+    backendVerified?: boolean;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const runDualVerification = async (
+    seed: string,
+    client: string,
+    roundNonce: number,
+    expectedHash?: string
+  ) => {
+    const localRes = await verifyProvablyFairRound(seed, client, roundNonce);
+    let commitmentMatched: boolean | null = expectedHash
+      ? localRes.serverSeedHash.toLowerCase() === expectedHash.toLowerCase()
+      : null;
+    let backendVerified = false;
+    try {
+      const apiRes = await fetch('/api/verify-fair', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          serverSeed: seed,
+          clientSeed: client,
+          nonce: roundNonce,
+          expectedServerSeedHash: expectedHash || '',
+        }),
+      });
+      if (apiRes.ok) {
+        const data = await apiRes.json();
+        if (
+          data.serverSeedHash === localRes.serverSeedHash &&
+          data.hmacHex === localRes.hmacHex &&
+          data.crashMultiplier === localRes.crashMultiplier
+        ) {
+          backendVerified = true;
+          if (typeof data.commitmentMatched === 'boolean') {
+            commitmentMatched = data.commitmentMatched;
+          }
+        }
+      }
+    } catch {
+      // Local Web Crypto verification still succeeded even if offline
+    }
+    return { ...localRes, commitmentMatched, backendVerified };
+  };
 
   useEffect(() => {
     if (initialRound) {
       setServerSeed(initialRound.serverSeed);
       setClientSeed(initialRound.clientSeed);
       setNonce(String(initialRound.nonce));
-      void verifyProvablyFairRound(initialRound.serverSeed, initialRound.clientSeed, initialRound.nonce)
+      void runDualVerification(
+        initialRound.serverSeed,
+        initialRound.clientSeed,
+        initialRound.nonce,
+        initialRound.serverSeedHash
+      )
         .then(setVerifiedResult)
         .catch(() => {});
     } else {
@@ -60,7 +108,13 @@ export const ProvablyFairModal: React.FC<ProvablyFairModalProps> = ({
       return;
     }
     try {
-      const res = await verifyProvablyFairRound(trimmedSeed, trimmedClient, parsedNonce);
+      const expectedHash =
+        initialRound &&
+        initialRound.nonce === parsedNonce &&
+        initialRound.clientSeed === trimmedClient
+          ? initialRound.serverSeedHash
+          : undefined;
+      const res = await runDualVerification(trimmedSeed, trimmedClient, parsedNonce, expectedHash);
       setVerifiedResult(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Verification failed.');
@@ -98,7 +152,8 @@ export const ProvablyFairModal: React.FC<ProvablyFairModalProps> = ({
             <p className="text-slate-400 leading-relaxed">
               Before takeoff, the server commits to a cryptographic SHA-256 hash of a 256-bit
               Server Seed. Once the flight ends, the plaintext Server Seed is revealed so you can
-              recompute HMAC-SHA256(ServerSeed, ClientSeed:Nonce) locally in your browser.
+              recompute HMAC-SHA256(ServerSeed, ClientSeed:Nonce) (97% RTP / 3% house edge) both on
+              the server and locally in your browser.
             </p>
             <div className="pt-1 font-mono-tabular text-[11px] text-slate-400 break-all">
               Active Round Hash: <span className="text-sky-400">{currentServerSeedHash}</span>
@@ -161,6 +216,23 @@ export const ProvablyFairModal: React.FC<ProvablyFairModalProps> = ({
                   {verifiedResult.crashMultiplier.toFixed(2)}x
                 </span>
               </div>
+              {verifiedResult.commitmentMatched !== null &&
+                verifiedResult.commitmentMatched !== undefined && (
+                  <div
+                    className={`text-[11px] font-semibold ${
+                      verifiedResult.commitmentMatched ? 'text-emerald-400' : 'text-rose-400'
+                    }`}
+                  >
+                    {verifiedResult.commitmentMatched
+                      ? 'Commitment hash matches pre-round SHA-256 hash'
+                      : 'Hash mismatch — seed does not match committed round hash'}
+                  </div>
+                )}
+              {verifiedResult.backendVerified && (
+                <div className="text-[11px] text-sky-400">
+                  Cross-verified on backend and locally via HMAC-SHA256
+                </div>
+              )}
               <div className="font-mono-tabular text-[11px] text-slate-400 break-all">
                 SHA-256 Hash: <span className="text-slate-200">{verifiedResult.serverSeedHash}</span>
               </div>

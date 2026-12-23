@@ -1,12 +1,17 @@
 import { initializeApp } from 'firebase/app';
 import {
   browserLocalPersistence,
+  createUserWithEmailAndPassword,
   GoogleAuthProvider,
   getAuth,
+  sendEmailVerification,
+  sendPasswordResetEmail,
   setPersistence,
   signInWithCredential,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -91,6 +96,30 @@ export async function signInWithGoogle() {
 export async function signInWithGoogleCredential(idToken: string) {
   const credential = GoogleAuthProvider.credential(idToken);
   return signInWithCredential(auth, credential);
+}
+
+export async function loginWithEmail(email: string, password: string) {
+  return signInWithEmailAndPassword(auth, email, password);
+}
+
+export async function registerWithEmail(
+  name: string,
+  email: string,
+  password: string
+) {
+  const cred = await createUserWithEmailAndPassword(auth, email, password);
+  const cleanName = name.trim();
+  if (cleanName) {
+    await updateProfile(cred.user, { displayName: cleanName });
+  }
+  await sendEmailVerification(cred.user).catch(() => {
+    // Non-fatal if verification email dispatch is temporarily rate-limited
+  });
+  return cred;
+}
+
+export async function requestPasswordReset(email: string) {
+  return sendPasswordResetEmail(auth, email);
 }
 
 interface GoogleIdentityServices {

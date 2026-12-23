@@ -1,0 +1,17 @@
+{
+  "applinks": {
+    "apps": [],
+    "details": [
+      {
+        "appID": "TEAMID.app.skyaviator.play",
+        "paths": [
+          "/invite",
+          "/invite/*",
+          "/r/*",
+          "/join/*",
+          "/*/AVI-*"
+        ]
+      }
+    ]
+  }
+}

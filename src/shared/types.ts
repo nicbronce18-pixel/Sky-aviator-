@@ -7,8 +7,11 @@ export type WithdrawalStatus = 'pending_review' | 'processing' | 'completed' | '
 export interface RoundHistoryItem {
   roundId: string;
   crashMultiplier: number;
+  crashPoint?: number;
   serverSeedHash: string;
   serverSeed: string;
+  revealedServerSeed?: string;
+  hmacHex?: string;
   clientSeed: string;
   nonce: number;
   timestamp: number;
@@ -39,15 +42,21 @@ export interface RoundLobbyStats {
 export interface PublicRoundState {
   roundId: string;
   phase: RoundPhase;
+  roundState?: 'waiting' | 'flying' | 'crashed';
   multiplier: number;
   elapsedMs: number;
   bettingEndsAt: number | null;
   phaseStartedAt: number;
+  roundStartTime?: number | null;
+  startTimestamp?: number | null;
+  serverTime?: number;
   serverSeedHash: string;
   clientSeed: string;
   nonce: number;
   revealedServerSeed: string | null;
   crashMultiplier: number | null;
+  crashPoint?: number | null;
+  hmacHex?: string | null;
 }
 
 export interface SavedPaymentMethod {
@@ -96,6 +105,10 @@ export interface QrDepositRequestRecord {
   mismatchCode?: string | null;
   rejectionReason?: string | null;
   smsAmount?: number | null;
+  methodKind?: 'upi' | 'bank';
+  bankName?: string;
+  ifscCode?: string;
+  holderName?: string;
 }
 
 export interface SettledBetRecord {
@@ -145,12 +158,65 @@ export type ServerWsMessage =
   | {
       type: 'init';
       sessionId: string;
+      streamToken?: string;
       round: PublicRoundState;
       history: RoundHistoryItem[];
       liveBets: LiveBetEntry[];
       previousBets: LiveBetEntry[];
       stats: RoundLobbyStats;
       wallet: WalletSummary;
+      serverTime?: number;
+    }
+  | {
+      type: 'round_waiting';
+      roundId: string;
+      roundState: 'waiting';
+      serverSeedHash: string;
+      clientSeed: string;
+      nonce: number;
+      bettingEndsAt: number | null;
+      serverTime: number;
+      round: PublicRoundState;
+      stats?: RoundLobbyStats;
+    }
+  | {
+      type: 'round_started';
+      roundId: string;
+      roundState: 'flying';
+      startTimestamp: number;
+      serverSeedHash: string;
+      clientSeed: string;
+      nonce: number;
+      serverTime: number;
+      round: PublicRoundState;
+    }
+  | {
+      type: 'round_tick';
+      roundId: string;
+      roundState: 'flying';
+      elapsedMs: number;
+      multiplier: number;
+      startTimestamp: number;
+      roundStartTime: number;
+      serverTime: number;
+    }
+  | {
+      type: 'round_crashed';
+      roundId: string;
+      roundState: 'crashed';
+      crashPoint: number;
+      crashMultiplier: number;
+      revealedServerSeed: string;
+      serverSeedHash: string;
+      hmacHex: string;
+      clientSeed: string;
+      nonce: number;
+      elapsedMs: number;
+      serverTime: number;
+      round: PublicRoundState;
+      history: RoundHistoryItem[];
+      stats?: RoundLobbyStats;
+      previousBets?: LiveBetEntry[];
     }
   | {
       type: 'round:state';
@@ -158,12 +224,15 @@ export type ServerWsMessage =
       history?: RoundHistoryItem[];
       stats?: RoundLobbyStats;
       previousBets?: LiveBetEntry[];
+      serverTime?: number;
     }
   | {
       type: 'round:tick';
       roundId: string;
       multiplier: number;
       elapsedMs: number;
+      roundStartTime?: number;
+      serverTime?: number;
     }
   | {
       type: 'bets:snapshot';
@@ -190,6 +259,12 @@ export type ServerWsMessage =
   | {
       type: 'wallet:update';
       wallet: WalletSummary;
+      sessionId?: string;
+      source?: 'identify' | 'mutation' | 'sync' | 'logout';
+    }
+  | {
+      type: 'session:pong';
+      serverTime: number;
     }
   | {
       type: 'deposit:verified';

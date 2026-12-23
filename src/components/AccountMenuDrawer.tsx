@@ -1,9 +1,9 @@
 import {
+  Bell,
   CircleUserRound,
   CreditCard,
   List,
   LogOut,
-  Mail,
   Music,
   ShieldCheck,
   UserPlus,
@@ -93,8 +93,8 @@ export function AccountMenuDrawer({
     },
     {
       key: 'messages',
-      label: 'Messages',
-      icon: Mail,
+      label: 'Notifications',
+      icon: Bell,
       badge: unreadMessages > 0 ? unreadMessages : undefined,
       onClick: () => onSelectSection('messages'),
     },

@@ -3,6 +3,22 @@ import { MIN_DEPOSIT_INR, MAX_DEPOSIT_INR } from './cashierRules.ts';
 export const OFFICIAL_RECEIVER_UPI_ID = 'ranjan.kalapa@ptyes';
 export const OFFICIAL_PAYEE_NAME = 'AeroVault Aviator';
 
+export type UpiAppId = 'phonepe' | 'gpay' | 'paytm' | 'bhim' | 'cred' | 'amazon';
+
+export interface UpiAppMeta {
+  id: UpiAppId;
+  label: string;
+}
+
+export const UPI_APP_CATALOG: readonly UpiAppMeta[] = [
+  { id: 'phonepe', label: 'PhonePe' },
+  { id: 'gpay', label: 'Google Pay' },
+  { id: 'paytm', label: 'Paytm' },
+  { id: 'bhim', label: 'BHIM' },
+  { id: 'cred', label: 'CRED' },
+  { id: 'amazon', label: 'Amazon Pay' },
+] as const;
+
 export interface DynamicUpiLinks {
   orderRef: string;
   amount: number;
@@ -12,6 +28,26 @@ export interface DynamicUpiLinks {
   phonePeUri: string;
   paytmUri: string;
   gpayUri: string;
+  bhimUri: string;
+  credUri: string;
+  amazonPayUri: string;
+}
+
+export function getUpiAppUri(links: DynamicUpiLinks, appId: UpiAppId): string {
+  switch (appId) {
+    case 'phonepe':
+      return links.phonePeUri;
+    case 'gpay':
+      return links.gpayUri;
+    case 'paytm':
+      return links.paytmUri;
+    case 'bhim':
+      return links.bhimUri;
+    case 'cred':
+      return links.credUri;
+    case 'amazon':
+      return links.amazonPayUri;
+  }
 }
 
 export function generateDepositOrderRef(): string {
@@ -62,14 +98,19 @@ export function buildDynamicUpiLinks(params: {
     tn: note,
   }).toString();
 
+  const genericUri = `upi://pay?${query}`;
+
   return {
     orderRef: cleanOrderRef,
     amount,
     upiId,
     payeeName,
-    upiUri: `upi://pay?${query}`,
+    upiUri: genericUri,
     phonePeUri: `phonepe://pay?${query}`,
     paytmUri: `paytmmp://pay?${query}`,
     gpayUri: `tez://upi/pay?${query}`,
+    bhimUri: genericUri,
+    credUri: genericUri,
+    amazonPayUri: genericUri,
   };
 }

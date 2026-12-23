@@ -28,6 +28,7 @@ export interface VerifiedFirebaseToken {
 
 let cachedCerts: CachedCerts | null = null;
 let cachedProjectId: string | null = null;
+let cachedDatabaseId: string | null = null;
 
 export function getFirebaseProjectId(): string {
   if (cachedProjectId) return cachedProjectId;
@@ -48,6 +49,27 @@ export function getFirebaseProjectId(): string {
     // Fall through if config file is missing
   }
   throw new Error('Firebase projectId is not configured.');
+}
+
+export function getFirestoreDatabaseId(): string {
+  if (cachedDatabaseId) return cachedDatabaseId;
+  const fromEnv = (process.env.FIRESTORE_DATABASE_ID || '').trim();
+  if (fromEnv) {
+    cachedDatabaseId = fromEnv;
+    return cachedDatabaseId;
+  }
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    const raw = fs.readFileSync(cfgPath, 'utf-8');
+    const parsed = JSON.parse(raw) as { firestoreDatabaseId?: string };
+    if (parsed.firestoreDatabaseId && typeof parsed.firestoreDatabaseId === 'string') {
+      cachedDatabaseId = parsed.firestoreDatabaseId.trim();
+      return cachedDatabaseId;
+    }
+  } catch {
+    // Fall through if config file is missing
+  }
+  return '(default)';
 }
 
 function parseMaxAgeSeconds(cacheControl: string | null): number {

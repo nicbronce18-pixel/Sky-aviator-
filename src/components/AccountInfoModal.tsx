@@ -1,6 +1,7 @@
 import type { User } from 'firebase/auth';
 import {
   Award,
+  Bell,
   Check,
   CircleUserRound,
   Copy,
@@ -8,7 +9,6 @@ import {
   Link2,
   LogIn,
   LogOut,
-  Mail,
   MessageCircle,
   Send,
   Share2,
@@ -20,13 +20,19 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { STACK_AVATARS } from '../lib/avatars';
 import {
+  buildDeepLinkUrls,
   buildDirectShareUrls,
-  buildReferralLink,
   buildShareMessage,
+  buildSkyAviatorReferralLink,
+  DEFAULT_REFERRAL_LINK_CONFIG,
   generateReferralCode,
+  isValidCustomDomainInput,
+  normalizeReferralLinkConfig,
+  resolveEffectiveReferralDomain,
+  type ReferralLinkConfig,
 } from '../shared/referralLogic';
 import type {
   InboxMessage,
@@ -52,6 +58,9 @@ interface AccountInfoModalProps {
   referredBy?: string | null;
   referredCount?: number;
   recentReferrals?: ReferralEntry[];
+  referralConfig?: ReferralLinkConfig;
+  referralClickCount?: number;
+  onSaveReferralConfig?: (config: ReferralLinkConfig) => Promise<void>;
   messages: InboxMessage[];
   onSendMessage: (payload: {
     category: InboxMessageCategory;
@@ -90,6 +99,9 @@ export function AccountInfoModal({
   referredBy = null,
   referredCount = 0,
   recentReferrals = [],
+  referralConfig,
+  referralClickCount = 0,
+  onSaveReferralConfig,
   messages,
   onSendMessage,
   onMarkMessagesRead,
@@ -99,21 +111,48 @@ export function AccountInfoModal({
   onOpenDeposit,
   onOpenWithdraw,
 }: AccountInfoModalProps) {
-  const [copiedField, setCopiedField] = useState<'code' | 'link' | null>(null);
+  const [copiedField, setCopiedField] = useState<'code' | 'link' | 'deeplink' | null>(null);
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+  const [configOpen, setConfigOpen] = useState(false);
+  const [savingConfig, setSavingConfig] = useState(false);
+  const [configNotice, setConfigNotice] = useState<string | null>(null);
+  const [draftConfig, setDraftConfig] = useState<ReferralLinkConfig>(
+    () => normalizeReferralLinkConfig(referralConfig ?? DEFAULT_REFERRAL_LINK_CONFIG)
+  );
+
+  useEffect(() => {
+    if (referralConfig) {
+      setDraftConfig(normalizeReferralLinkConfig(referralConfig));
+    }
+  }, [referralConfig]);
+
+  useEffect(() => {
+    if (!section || section === 'transactions') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [section, onClose]);
 
   if (!section || section === 'transactions') return null;
 
   const displayName =
-    firebaseUser?.displayName || firebaseUser?.email?.split('@')[0] || 'Pilot Guest';
+    firebaseUser?.displayName ||
+    firebaseUser?.email?.split('@')[0] ||
+    'Pilot Guest';
   const avatarUrl = firebaseUser?.photoURL || STACK_AVATARS[0];
   const referralCode = generateReferralCode(accountKey);
-  const origin =
-    typeof window !== 'undefined' && window.location?.origin
-      ? window.location.origin
-      : 'https://aerovault.app';
-  const referralLink = buildReferralLink(origin, referralCode);
-  const shareUrls = buildDirectShareUrls(referralLink, referralCode);
+  const runtimeOrigin =
+    typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+  const rawConfig = normalizeReferralLinkConfig(referralConfig ?? draftConfig);
+  const activeConfig: ReferralLinkConfig = {
+    ...rawConfig,
+    customDomain: resolveEffectiveReferralDomain(rawConfig.customDomain, runtimeOrigin),
+  };
+  const referralLink = buildSkyAviatorReferralLink(referralCode, activeConfig);
+  const deepLinks = buildDeepLinkUrls(referralCode, activeConfig);
+  const shareUrls = buildDirectShareUrls(referralLink, referralCode, activeConfig);
   const shareMessage = buildShareMessage(referralCode, referralLink);
 
   const currentTierIdx = Math.max(
@@ -141,7 +180,7 @@ export function AccountInfoModal({
   const totalWonAmount = wonBets.reduce((acc, b) => acc + b.payout, 0);
   const bestMultiplier = wonBets.reduce((acc, b) => Math.max(acc, b.cashoutMultiplier), 0);
 
-  const copyTextToClipboard = async (value: string, field: 'code' | 'link') => {
+  const copyTextToClipboard = async (value: string, field: 'code' | 'link' | 'deeplink') => {
     let success = false;
     try {
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -207,7 +246,7 @@ export function AccountInfoModal({
     vip: { label: 'VIP level', icon: Award },
     bonuses: { label: 'Bonuses & Offers', icon: Gift },
     rewards: { label: 'Rewards', icon: Ticket },
-    messages: { label: 'Messages', icon: Mail },
+    messages: { label: 'Notifications', icon: Bell },
     referrals: { label: 'Referrals', icon: UserPlus },
   };
 
@@ -223,8 +262,8 @@ export function AccountInfoModal({
         className="absolute inset-0 bg-black/70 backdrop-blur-[2px] cursor-default"
       />
 
-      <div className="relative z-10 w-full max-w-md bg-[#0F171F] border border-[#1E2B37] rounded-2xl shadow-2xl overflow-hidden text-zinc-100">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-[#1A2631]">
+      <div className="relative z-10 w-full max-w-md av-frosted-modal rounded-3xl overflow-hidden text-zinc-100">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-white/10">
           <div className="flex items-center gap-2.5">
             <HeaderIcon className="w-5 h-5 text-[#E51937]" />
             <h2 className="text-base font-bold text-white">{meta.label}</h2>
@@ -453,7 +492,7 @@ export function AccountInfoModal({
           {section === 'referrals' && (
             <div className="space-y-3.5 max-h-[70vh] overflow-y-auto pr-0.5">
               <div className="flex items-center justify-between gap-2 bg-[#15202B] border border-[#21303E] rounded-xl px-3.5 py-2.5">
-                <div className="flex items-center gap-2 min-w-0">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <div className="w-8 h-8 rounded-lg bg-[#E51937]/15 border border-[#E51937]/35 flex items-center justify-center shrink-0">
                     <Users className="w-4 h-4 text-[#FF4D67]" />
                   </div>
@@ -467,20 +506,17 @@ export function AccountInfoModal({
                     </div>
                   </div>
                 </div>
-                {referredBy ? (
-                  <div className="text-right shrink-0">
-                    <div className="text-[10px] uppercase tracking-wider text-[#8FA1B3]">
-                      Joined via
-                    </div>
-                    <div className="font-mono-tabular text-xs font-bold text-amber-300">
-                      {referredBy}
-                    </div>
+                <div className="text-right shrink-0">
+                  <div className="text-[10px] uppercase tracking-wider text-[#8FA1B3]">
+                    {referredBy ? 'Joined via' : 'Link Clicks'}
                   </div>
-                ) : (
-                  <div className="text-[11px] font-semibold text-amber-300/90 shrink-0">
-                    Unique Code
+                  <div
+                    data-testid="referral-clicks-value"
+                    className="font-mono-tabular text-xs font-bold text-amber-300"
+                  >
+                    {referredBy ?? referralClickCount}
                   </div>
-                )}
+                </div>
               </div>
 
               <div className="space-y-1.5">
@@ -538,6 +574,186 @@ export function AccountInfoModal({
                     <span>{copiedField === 'link' ? 'Copied' : 'Copy Link'}</span>
                   </button>
                 </div>
+              </div>
+
+              <div className="rounded-xl bg-[#111922] border border-[#21303E] p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-200">
+                    SkyAviator Link &amp; Deep Link
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="toggle-referral-config-btn"
+                    onClick={() => {
+                      setConfigNotice(null);
+                      setConfigOpen((prev) => !prev);
+                    }}
+                    className="text-[11px] font-bold text-[#E5A321] hover:text-amber-300 transition-colors cursor-pointer"
+                  >
+                    {configOpen ? 'Hide' : 'Configure'}
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2 bg-[#15202B] border border-[#21303E] rounded-lg px-2.5 py-1.5">
+                  <span
+                    data-testid="referral-deeplink-value"
+                    className="font-mono-tabular text-[10px] text-zinc-300 flex-1 truncate select-all"
+                    title={deepLinks.customSchemeUrl}
+                  >
+                    {deepLinks.customSchemeUrl}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="copy-referral-deeplink-btn"
+                    onClick={() => void copyTextToClipboard(deepLinks.customSchemeUrl, 'deeplink')}
+                    className="text-[10px] font-bold text-emerald-300 hover:text-emerald-200 shrink-0 cursor-pointer"
+                  >
+                    {copiedField === 'deeplink' ? 'Copied' : 'Copy URI'}
+                  </button>
+                </div>
+
+                {configOpen && (
+                  <div className="space-y-2 pt-1">
+                    <p className="text-[11px] leading-snug text-emerald-300/90 bg-emerald-500/10 border border-emerald-400/20 rounded-lg px-2.5 py-1.5">
+                      No Apple ID, Android ID, or custom domain needed — links work right now on your live app URL and install as a mobile web app (PWA).
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <label className="block space-y-1">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-[#8FA1B3]">
+                          Custom Domain (Optional)
+                        </span>
+                        <input
+                          type="text"
+                          data-testid="ref-config-domain-input"
+                          value={draftConfig.customDomain}
+                          onChange={(e) =>
+                            setDraftConfig((prev) => ({ ...prev, customDomain: e.target.value }))
+                          }
+                          placeholder={runtimeOrigin || 'Auto live app URL'}
+                          className="w-full h-9 px-2.5 rounded-lg bg-[#0D141C] border border-[#263646] focus:border-[#E5A321] outline-none text-xs text-white font-mono-tabular"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-[#8FA1B3]">
+                          Custom Slug
+                        </span>
+                        <input
+                          type="text"
+                          data-testid="ref-config-slug-input"
+                          value={draftConfig.slug}
+                          onChange={(e) =>
+                            setDraftConfig((prev) => ({ ...prev, slug: e.target.value }))
+                          }
+                          placeholder="invite"
+                          className="w-full h-9 px-2.5 rounded-lg bg-[#0D141C] border border-[#263646] focus:border-[#E5A321] outline-none text-xs text-white font-mono-tabular"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <label className="block space-y-1">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-[#8FA1B3]">
+                          UTM Source
+                        </span>
+                        <input
+                          type="text"
+                          data-testid="ref-config-utm-source-input"
+                          value={draftConfig.utmSource}
+                          onChange={(e) =>
+                            setDraftConfig((prev) => ({ ...prev, utmSource: e.target.value }))
+                          }
+                          placeholder="referral"
+                          className="w-full h-8 px-2 rounded-lg bg-[#0D141C] border border-[#263646] focus:border-[#E5A321] outline-none text-[11px] text-white"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-[#8FA1B3]">
+                          UTM Medium
+                        </span>
+                        <input
+                          type="text"
+                          data-testid="ref-config-utm-medium-input"
+                          value={draftConfig.utmMedium}
+                          onChange={(e) =>
+                            setDraftConfig((prev) => ({ ...prev, utmMedium: e.target.value }))
+                          }
+                          placeholder="share"
+                          className="w-full h-8 px-2 rounded-lg bg-[#0D141C] border border-[#263646] focus:border-[#E5A321] outline-none text-[11px] text-white"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-[#8FA1B3]">
+                          Campaign
+                        </span>
+                        <input
+                          type="text"
+                          data-testid="ref-config-utm-campaign-input"
+                          value={draftConfig.utmCampaign}
+                          onChange={(e) =>
+                            setDraftConfig((prev) => ({ ...prev, utmCampaign: e.target.value }))
+                          }
+                          placeholder="skyaviator_invite"
+                          className="w-full h-8 px-2 rounded-lg bg-[#0D141C] border border-[#263646] focus:border-[#E5A321] outline-none text-[11px] text-white"
+                        />
+                      </label>
+                    </div>
+
+                    <label className="flex items-center justify-between gap-2 rounded-lg bg-[#0D141C] border border-[#21303E] px-2.5 py-2 cursor-pointer">
+                      <span className="text-[11px] font-medium text-zinc-200">
+                        Enforce mobile app deep linking
+                      </span>
+                      <input
+                        type="checkbox"
+                        data-testid="ref-config-deeplink-toggle"
+                        checked={draftConfig.forceDeepLink}
+                        onChange={(e) =>
+                          setDraftConfig((prev) => ({ ...prev, forceDeepLink: e.target.checked }))
+                        }
+                        className="accent-[#28A909] w-4 h-4"
+                      />
+                    </label>
+
+                    <button
+                      type="button"
+                      data-testid="save-referral-config-btn"
+                      disabled={savingConfig || !onSaveReferralConfig}
+                      onClick={async () => {
+                        if (!onSaveReferralConfig) return;
+                        const domainDraft = draftConfig.customDomain.trim();
+                        if (domainDraft && !isValidCustomDomainInput(domainDraft)) {
+                          setConfigNotice('Enter a valid https:// domain, or leave it blank to use your live app URL.');
+                          return;
+                        }
+                        setSavingConfig(true);
+                        setConfigNotice(null);
+                        try {
+                          const normalized = normalizeReferralLinkConfig({
+                            ...draftConfig,
+                            customDomain: resolveEffectiveReferralDomain(domainDraft, runtimeOrigin),
+                          });
+                          await onSaveReferralConfig(normalized);
+                          setDraftConfig(normalized);
+                          setConfigNotice('SkyAviator link settings saved.');
+                        } catch (err) {
+                          setConfigNotice(
+                            err instanceof Error ? err.message : 'Unable to save link settings.'
+                          );
+                        } finally {
+                          setSavingConfig(false);
+                        }
+                      }}
+                      className="w-full h-9 rounded-lg bg-[#28A909] hover:bg-[#2EC20B] disabled:opacity-60 text-white text-xs font-extrabold transition-colors cursor-pointer"
+                    >
+                      {savingConfig ? 'Saving…' : 'Save SkyAviator Link Settings'}
+                    </button>
+
+                    {configNotice && (
+                      <p className="text-[11px] text-amber-300 text-center font-medium">
+                        {configNotice}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-2">

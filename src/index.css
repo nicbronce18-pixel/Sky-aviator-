@@ -10,11 +10,18 @@
 
   html,
   body {
-    background-color: #0e0f12;
-    color: #f4f4f5;
+    background-color: #0b0c10;
+    color: #f8fafc;
     font-family: var(--font-sans);
+    text-rendering: geometricPrecision;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    overscroll-behavior-y: contain;
+  }
+
+  canvas,
+  svg {
+    shape-rendering: geometricPrecision;
   }
 }
 
@@ -133,7 +140,7 @@
   }
   100% {
     transform: scale(1);
-    color: #22c55e;
+    color: #28a745;
   }
 }
 
@@ -195,4 +202,126 @@
 .av-balance-flash {
   animation: av-balance-flash 0.55s ease-out;
 }
+
+@keyframes av-shimmer-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes av-pulse-ring {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.75;
+  }
+  70% {
+    transform: scale(1.75);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.75);
+    opacity: 0;
+  }
+}
+
+@keyframes av-toast-in {
+  0% {
+    opacity: 0;
+    transform: translateY(-14px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes av-modal-in {
+  0% {
+    opacity: 0;
+    transform: translateY(16px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.av-frosted-modal {
+  background: linear-gradient(160deg, rgba(18, 20, 26, 0.90) 0%, rgba(10, 11, 15, 0.95) 100%);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: 0 28px 90px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  animation: av-modal-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.av-frosted-row {
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.045) 0%, rgba(255, 255, 255, 0.02) 100%);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms ease, background-color 150ms ease;
+}
+
+.av-frosted-row:hover {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.065) 0%, rgba(255, 255, 255, 0.03) 100%);
+}
+
+.av-btn-press {
+  transition: transform 120ms cubic-bezier(0.22, 1, 0.36, 1), filter 150ms ease, opacity 150ms ease;
+  will-change: transform;
+}
+
+.av-btn-press:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+.av-shimmer {
+  position: relative;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.av-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.12), transparent);
+  animation: av-shimmer-slide 1.25s ease-in-out infinite;
+}
+
+.av-pending-ring {
+  position: relative;
+  display: inline-flex;
+  width: 7px;
+  height: 7px;
+}
+
+.av-pending-ring::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: #f5c542;
+  animation: av-pulse-ring 1.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.av-pending-ring::after {
+  content: '';
+  position: relative;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: #fbbf24;
+}
+
+.av-toast-enter {
+  animation: av-toast-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 

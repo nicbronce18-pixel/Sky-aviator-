@@ -1,19 +1,27 @@
 import React, { useEffect, useRef } from 'react';
 import { STACK_AVATARS } from '../lib/avatars';
 import { gameBooster } from '../lib/gameBooster';
-import { formatCurrency, multiplierAtElapsedMs } from '../shared/aviatorMath';
+import {
+  BETTING_DURATION_MS,
+  GROWTH_RATE_PER_MS,
+  elapsedMsForMultiplier,
+  formatCurrency,
+  multiplierAtElapsedMs,
+} from '../shared/aviatorMath';
 import type { PublicRoundState } from '../shared/types';
 
 interface AviatorCanvasProps {
   round: PublicRoundState;
   lastWinBanner: { multiplier: number; payout: number; timestamp: number } | null;
   totalBetsCount?: number;
+  clockOffsetMsRef?: React.MutableRefObject<number>;
 }
 
 export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
   round,
   lastWinBanner,
   totalBetsCount = 205,
+  clockOffsetMsRef,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -26,10 +34,10 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
 
   const roundRef = useRef<PublicRoundState>(round);
   const boosterRef = useRef(gameBooster.getSnapshot());
-  const flightClockStartRef = useRef<number | null>(null);
   const crashClockStartRef = useRef<number | null>(null);
   const prevPhaseRef = useRef<PublicRoundState['phase']>(round.phase);
   const prevFrameTimeRef = useRef<number>(performance.now());
+  const localClockOffsetRef = useRef<number>(0);
   const smoothPosRef = useRef<{ x: number; y: number; angle: number; initialized: boolean }>({
     x: 0,
     y: 0,
@@ -42,32 +50,21 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
     roundRef.current = round;
     const now = performance.now();
 
+    if (!clockOffsetMsRef && typeof round.serverTime === 'number') {
+      localClockOffsetRef.current = round.serverTime - Date.now();
+    }
+
     if (round.phase === 'flying') {
       crashClockStartRef.current = null;
-      const estimatedStart = now - round.elapsedMs;
-      if (prevPhase !== 'flying' || flightClockStartRef.current === null) {
-        flightClockStartRef.current = estimatedStart;
-      } else {
-        // Gently phase-lock clock to server using adaptive network jitter damping
-        const { hardSnapThresholdMs, clockDriftFactor } = boosterRef.current.allocation;
-        const drift = estimatedStart - flightClockStartRef.current;
-        if (Math.abs(drift) > hardSnapThresholdMs) {
-          flightClockStartRef.current = estimatedStart;
-        } else {
-          flightClockStartRef.current += drift * clockDriftFactor;
-        }
-      }
     } else if (round.phase === 'crashed') {
-      flightClockStartRef.current = null;
       if (prevPhase !== 'crashed' || crashClockStartRef.current === null) {
         crashClockStartRef.current = now;
       }
     } else {
-      flightClockStartRef.current = null;
       crashClockStartRef.current = null;
     }
     prevPhaseRef.current = round.phase;
-  }, [round]);
+  }, [round, clockOffsetMsRef]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -79,15 +76,25 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
 
     let width = container.clientWidth || 720;
     let height = container.clientHeight || 340;
-    let dpr = Math.max(1, Math.min(2, boosterRef.current.allocation.targetDpr || window.devicePixelRatio || 1));
+    const computeTargetDpr = (boostDpr?: number) => {
+      const device = window.devicePixelRatio || 1;
+      const base = Math.max(device, boostDpr ?? 1);
+      // Supersample at >= 2x (up to 3x) when not in eco throttle so diagonal vectors look 8K crisp
+      const throttled = boosterRef.current.allocation.thermalState === 'throttled';
+      return throttled ? Math.max(1, Math.min(2, boostDpr ?? 1)) : Math.max(2, Math.min(3, base));
+    };
+
+    let dpr = computeTargetDpr(boosterRef.current.allocation.targetDpr);
 
     const applySize = () => {
       width = container.clientWidth || 720;
       height = container.clientHeight || 340;
-      canvas.width = Math.floor(width * dpr);
-      canvas.height = Math.floor(height * dpr);
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
     };
 
     applySize();
@@ -97,14 +104,14 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
     const unsubscribeBooster = gameBooster.subscribe((snap) => {
       const prevDpr = dpr;
       boosterRef.current = snap;
-      const nextDpr = Math.max(1, Math.min(2, snap.allocation.targetDpr || 1));
+      const nextDpr = computeTargetDpr(snap.allocation.targetDpr);
       if (Math.abs(nextDpr - prevDpr) >= 0.05) {
         dpr = nextDpr;
         applySize();
       }
       if (liveCountPillRef.current) {
         liveCountPillRef.current.style.backdropFilter = snap.allocation.effects.enableBlur
-          ? 'blur(4px)'
+          ? 'blur(8px)'
           : 'none';
       }
     });
@@ -112,9 +119,10 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
     let rafId = 0;
     let lastDrawTimestamp = 0;
 
-    // Authentic Spribe Aviator propeller plane silhouette:
-    // crimson-red hull & outlines, dark shaded cutouts, cockpit, swept wings,
-    // tail fin, horizontal landing skid, front 'X' cowling emblem, and spinning red propeller
+    // Ultra-HD vector recreation matching attached reference plane (IMG-20261221-WA0004):
+    // sleek red belly runner (no spindly landing skid), angled T-tail, rear wing tab,
+    // swept sharp delta wing, domed cockpit cutout, wedge + razor 'X' inside dark cowl,
+    // pointed hollow spinner cone, and tall tilted twin propeller blades
     const drawAviatorPlane = (
       x: number,
       y: number,
@@ -125,177 +133,253 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate(angleRad);
-      // Scale cleanly so plane matches classic Aviator proportions (~92px wide)
-      const scale = Math.min(1.12, Math.max(0.86, width / 680));
+      // Commanding razor-sharp scale across mobile & desktop without clipping right edge
+      const scale = Math.min(1.26, Math.max(0.88, width / 435));
       ctx.scale(scale, scale);
 
-      // Subtle red aura behind aircraft during flight (disabled under thermal/eco throttling)
+      // Subtle atmospheric crimson bloom halo while airborne
       if (flying && boosterRef.current.allocation.effects.enableGlow) {
-        const glow = ctx.createRadialGradient(0, -10, 4, 0, -10, 56);
-        glow.addColorStop(0, 'rgba(229, 25, 55, 0.32)');
-        glow.addColorStop(0.6, 'rgba(229, 25, 55, 0.10)');
-        glow.addColorStop(1, 'rgba(229, 25, 55, 0)');
+        const glow = ctx.createRadialGradient(34, -18, 6, 34, -18, 62);
+        glow.addColorStop(0, 'rgba(255, 18, 30, 0.34)');
+        glow.addColorStop(0.5, 'rgba(229, 15, 30, 0.11)');
+        glow.addColorStop(1, 'rgba(229, 15, 30, 0)');
         ctx.fillStyle = glow;
         ctx.beginPath();
-        ctx.arc(0, -10, 56, 0, Math.PI * 2);
+        ctx.arc(34, -18, 62, 0, Math.PI * 2);
         ctx.fill();
       }
 
-      // Position aircraft so its bottom skid rests cleanly at (0, 0) on the trajectory tip
-      ctx.translate(-4, -12);
-
-      // 1. Far/upper wing peeking behind fuselage
-      ctx.fillStyle = '#B80C27';
-      ctx.strokeStyle = '#FF2748';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.moveTo(6, -5);
-      ctx.lineTo(-10, -21);
-      ctx.lineTo(-18, -20);
-      ctx.lineTo(-5, -4);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-
-      // 2. Main fuselage silhouette (nose cowling -> cockpit -> tail fin -> belly)
-      const hullGrad = ctx.createLinearGradient(-38, -22, 34, 8);
-      hullGrad.addColorStop(0, '#D91432');
-      hullGrad.addColorStop(0.55, '#F01D3D');
-      hullGrad.addColorStop(1, '#C40E29');
-
-      ctx.fillStyle = hullGrad;
-      ctx.strokeStyle = '#FF3352';
-      ctx.lineWidth = 1.8;
+      // Anchor tail end of bottom belly runner right at (0, 0) so the curve meets the rear tail
+      // cleanly and the full sleek fuselage + nose + spinning propeller glide ahead of the red fill
+      ctx.translate(34, -12.5);
       ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+
+      const brightRed = ctx.createLinearGradient(-44, -22, 38, 12);
+      brightRed.addColorStop(0, '#DF0A14');
+      brightRed.addColorStop(0.45, '#FF121C');
+      brightRed.addColorStop(1, '#F50F1A');
+
+      // 1. Dark recessed inner body silhouette backing (creates crisp stencil cutouts)
+      ctx.fillStyle = '#0B0406';
       ctx.beginPath();
-      // Nose front cowling
-      ctx.moveTo(32, -4);
-      ctx.quadraticCurveTo(33, -10, 27, -11);
-      // Top hood & windshield notch
-      ctx.lineTo(13, -12);
-      ctx.lineTo(6, -18);
-      ctx.lineTo(0, -18);
-      ctx.lineTo(-4, -9);
-      // Dorsal spine back to swept vertical tail fin
-      ctx.lineTo(-27, -9);
-      ctx.lineTo(-34, -22);
-      ctx.lineTo(-40, -22);
-      ctx.lineTo(-35, -3);
-      // Lower tail & curved belly forward to cowling chin
-      ctx.quadraticCurveTo(-24, 5, -4, 6);
-      ctx.lineTo(25, 4);
-      ctx.quadraticCurveTo(32, 3, 32, -4);
+      ctx.moveTo(-42, 7);
+      ctx.lineTo(31, 4);
+      ctx.quadraticCurveTo(37, 2, 36.5, -5);
+      ctx.quadraticCurveTo(36, -12, 29, -13);
+      ctx.lineTo(15, -13);
+      ctx.lineTo(11, -20);
+      ctx.lineTo(-2, -19);
+      ctx.lineTo(-6, -12);
+      ctx.lineTo(-29, -9);
+      ctx.lineTo(-39, -19);
+      ctx.lineTo(-47, -15);
+      ctx.lineTo(-42, -5);
+      ctx.closePath();
+      ctx.fill();
+
+      // 2. Main red outer fuselage + rounded nose cowl + continuous bottom belly bar
+      ctx.fillStyle = brightRed;
+      ctx.strokeStyle = '#FF3842';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      // Start at bottom rear runner tip
+      ctx.moveTo(-36, 11.5);
+      ctx.lineTo(-33, 13);
+      ctx.quadraticCurveTo(0, 10.5, 29, 7.5);
+      // Rounded bold nose front cowl
+      ctx.quadraticCurveTo(36.5, 6.2, 36.2, -1.5);
+      ctx.quadraticCurveTo(35.8, -10.5, 29.5, -11.5);
+      // Upper spine toward nose deck
+      ctx.lineTo(15, -11.5);
+      // Swept domed cockpit canopy outer rim
+      ctx.quadraticCurveTo(13, -19, 6.5, -19);
+      ctx.quadraticCurveTo(-1, -18.5, -3.5, -12.5);
+      ctx.lineTo(13.5, -11);
+      // Rear cowl curve back to center spine
+      ctx.lineTo(-4, -9.5);
+      // Upper tail fin angled forward cap
+      ctx.lineTo(-29, -6.5);
+      ctx.lineTo(-36.5, -18.5);
+      ctx.quadraticCurveTo(-41, -21, -46.5, -16);
+      ctx.lineTo(-43, -12);
+      ctx.lineTo(-38, -2);
+      ctx.lineTo(-39, 8.5);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
 
-      // 3. Dark cutaway cockpit / dorsal fuselage shading (signature Spribe 2.5D contrast)
-      ctx.fillStyle = '#14060A';
+      // 3. Obsidian cutaway windows & recesses matching attached artwork exactly
+      ctx.fillStyle = '#090305';
+
+      // Cockpit canopy inner dark crescent cutout
       ctx.beginPath();
-      ctx.moveTo(10, -10);
-      ctx.lineTo(5, -16);
-      ctx.lineTo(1, -16);
-      ctx.lineTo(-4, -7);
-      ctx.lineTo(-22, -7);
-      ctx.lineTo(-16, -2);
-      ctx.lineTo(6, -3);
+      ctx.moveTo(0.2, -13);
+      ctx.quadraticCurveTo(2, -16.6, 6.8, -16.6);
+      ctx.quadraticCurveTo(9.8, -16.4, 11, -13.2);
+      ctx.lineTo(1.5, -12.5);
       ctx.closePath();
       ctx.fill();
 
-      // Tail fin dark accent triangle
-      ctx.fillStyle = '#1D050B';
+      // Nose dark side recess housing the red wedge and sharp 'X'
       ctx.beginPath();
-      ctx.moveTo(-30, -9);
-      ctx.lineTo(-34, -18);
-      ctx.lineTo(-37, -18);
-      ctx.lineTo(-33, -8);
+      ctx.moveTo(2.5, -7.5);
+      ctx.lineTo(29.8, -9.2);
+      ctx.quadraticCurveTo(31.8, -8.5, 31.6, -2.5);
+      ctx.quadraticCurveTo(31.2, 2.2, 27.5, 2.8);
+      ctx.lineTo(3, 3.2);
       ctx.closePath();
       ctx.fill();
 
-      // 4. Lower near-side swept wing protruding smoothly across belly
-      ctx.fillStyle = '#E51937';
-      ctx.strokeStyle = '#FF3857';
+      // Horizontal dark fuselage groove separating lower red belly runner bar
+      ctx.beginPath();
+      ctx.moveTo(-34, 6.2);
+      ctx.lineTo(28.5, 3.2);
+      ctx.lineTo(28, 5.2);
+      ctx.lineTo(-33.5, 9.2);
+      ctx.closePath();
+      ctx.fill();
+
+      // Inner dark cutout inside rear vertical tail fin
+      ctx.beginPath();
+      ctx.moveTo(-39.5, -15.5);
+      ctx.lineTo(-35.2, -15.2);
+      ctx.lineTo(-31.5, -7.5);
+      ctx.lineTo(-35.2, -4.5);
+      ctx.closePath();
+      ctx.fill();
+
+      // 4. Crisp red triangular forward wedge + ultra-sharp diagonal 'X' inside nose recess
+      ctx.fillStyle = '#FF121C';
+      ctx.beginPath();
+      ctx.moveTo(4.5, -4.8);
+      ctx.lineTo(21.2, -7.8);
+      ctx.lineTo(20.6, 1.2);
+      ctx.lineTo(4.8, -1.6);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = '#FF1E28';
+      ctx.lineWidth = 1.9;
+      ctx.beginPath();
+      ctx.moveTo(22.8, -7.2);
+      ctx.lineTo(28.8, 0.2);
+      ctx.moveTo(29.0, -7.6);
+      ctx.lineTo(22.5, 0.6);
+      ctx.stroke();
+
+      // 5. Rear far wing / horizontal stabilizer stub sticking out behind mid-wing
+      ctx.fillStyle = '#EE0D17';
+      ctx.strokeStyle = '#090305';
       ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.moveTo(9, 1);
-      ctx.lineTo(-14, 7);
-      ctx.lineTo(-24, 5);
-      ctx.lineTo(-5, -2);
+      ctx.moveTo(-19.5, -3.5);
+      ctx.lineTo(-31.5, -2);
+      ctx.lineTo(-31, 1.5);
+      ctx.lineTo(-21, 1.8);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
 
-      // 5. Rear horizontal stabilizer fin
-      ctx.fillStyle = '#C9102C';
-      ctx.strokeStyle = '#FF3352';
-      ctx.lineWidth = 1.3;
+      // 6. Signature broad swept main wing cutting cleanly across the fuselage
+      const wingGrad = ctx.createLinearGradient(-28, -9, 14, 7);
+      wingGrad.addColorStop(0, '#FF2630');
+      wingGrad.addColorStop(0.55, '#FF121C');
+      wingGrad.addColorStop(1, '#D80A14');
+      ctx.fillStyle = wingGrad;
+      ctx.strokeStyle = '#090305';
+      ctx.lineWidth = 2.0;
       ctx.beginPath();
-      ctx.moveTo(-29, -3);
-      ctx.lineTo(-42, -5);
-      ctx.lineTo(-40, -1);
-      ctx.lineTo(-28, 0);
+      ctx.moveTo(-23, -10.5);
+      ctx.lineTo(-14.5, -9.2);
+      ctx.lineTo(13.5, -1.2);
+      ctx.lineTo(12.2, 2.2);
+      ctx.lineTo(-6.5, 5.2);
+      ctx.lineTo(-21.5, 4.8);
+      ctx.lineTo(-26.5, -1.5);
+      ctx.lineTo(-21, -4.5);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
 
-      // 6. Signature Aviator nose cowling panel + dark bold 'X' emblem
-      ctx.fillStyle = '#E51937';
-      ctx.strokeStyle = '#FF3D5B';
-      ctx.lineWidth = 1.4;
+      // Razor specular top rim highlight along wing leading edge
+      ctx.strokeStyle = 'rgba(255, 118, 128, 0.9)';
+      ctx.lineWidth = 1.1;
       ctx.beginPath();
-      ctx.roundRect(14, -9, 13, 10, 2);
+      ctx.moveTo(-21.5, -9.6);
+      ctx.lineTo(11.8, -1.0);
+      ctx.stroke();
+
+      // 7. Subtle cockpit red inner specular dash
+      ctx.fillStyle = '#FF3842';
+      ctx.beginPath();
+      ctx.moveTo(2.5, -14.8);
+      ctx.lineTo(7.5, -14.8);
+      ctx.lineTo(7.2, -13.6);
+      ctx.lineTo(2.2, -13.6);
+      ctx.closePath();
+      ctx.fill();
+
+      // 8. Pointed bullet spinner cone with crisp hollow dark line cutout
+      ctx.fillStyle = '#FF1722';
+      ctx.strokeStyle = '#090305';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(35.8, -6.8);
+      ctx.quadraticCurveTo(44.2, -4.6, 44.5, -2.5);
+      ctx.quadraticCurveTo(44.2, -0.4, 35.8, 1.8);
+      ctx.closePath();
       ctx.fill();
       ctx.stroke();
 
-      ctx.strokeStyle = '#120408';
-      ctx.lineWidth = 2.2;
-      ctx.lineCap = 'round';
+      ctx.strokeStyle = '#090305';
+      ctx.lineWidth = 1.0;
       ctx.beginPath();
-      ctx.moveTo(17.5, -7);
-      ctx.lineTo(23.5, -1);
-      ctx.moveTo(23.5, -7);
-      ctx.lineTo(17.5, -1);
+      ctx.moveTo(37.2, -3.9);
+      ctx.lineTo(41.8, -2.5);
+      ctx.lineTo(37.2, -1.2);
       ctx.stroke();
 
-      // 7. Signature red landing skid / belly rail with twin struts (sits cleanly on curve)
-      ctx.strokeStyle = '#E51937';
-      ctx.lineWidth = 2.2;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      // Struts
-      ctx.moveTo(-10, 5);
-      ctx.lineTo(-12, 12);
-      ctx.moveTo(12, 4);
-      ctx.lineTo(14, 12);
-      // Horizontal landing skid bar
-      ctx.moveTo(-20, 12);
-      ctx.lineTo(22, 12);
-      ctx.quadraticCurveTo(27, 12, 29, 9);
-      ctx.stroke();
+      // 9. Ultra-HD spinning twin vertical propeller blades (matches dramatic tilted angle)
+      const spinPhase = flying ? timeSec * 42 : timeSec * 14;
+      const bladeSpan = 16 + Math.abs(Math.sin(spinPhase)) * 10.5;
+      const bladeTilt = Math.sin(spinPhase * 0.5) * 0.08 - 0.11;
 
-      // 8. Nose spinner cone & spinning crimson propeller blades + motion blur arc
-      ctx.fillStyle = '#FF2A4B';
+      ctx.save();
+      ctx.translate(38.2, -2.5);
+      ctx.rotate(bladeTilt);
+
+      // Motion-blur sweep arc while flying
+      if (flying) {
+        ctx.strokeStyle = 'rgba(255, 22, 34, 0.36)';
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 3.0, 23.5, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Crisp upper blade
+      ctx.fillStyle = '#FF1722';
+      ctx.strokeStyle = '#FF6E76';
+      ctx.lineWidth = 0.9;
       ctx.beginPath();
-      ctx.ellipse(34, -3.5, 3.2, 2.6, 0, 0, Math.PI * 2);
+      ctx.moveTo(-1.2, -2.2);
+      ctx.quadraticCurveTo(-3.4, -bladeSpan * 0.58, -0.6, -bladeSpan);
+      ctx.quadraticCurveTo(2.4, -bladeSpan * 0.62, 1.6, -2.2);
+      ctx.closePath();
       ctx.fill();
-
-      // Motion-blur disc arc
-      ctx.strokeStyle = 'rgba(229, 25, 55, 0.35)';
-      ctx.lineWidth = 2.6;
-      ctx.beginPath();
-      ctx.ellipse(36.5, -3.5, 2.4, 16, 0.08, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Spinning red propeller blades
-      const bladeSpan = 9 + Math.abs(Math.sin(timeSec * 44)) * 8;
-      ctx.strokeStyle = '#FF294A';
-      ctx.lineWidth = 2.4;
-      ctx.lineCap = 'round';
+      // Crisp lower blade
       ctx.beginPath();
-      ctx.moveTo(36.5, -3.5 - bladeSpan);
-      ctx.quadraticCurveTo(39, -3.5, 36.5, -3.5 + bladeSpan);
+      ctx.moveTo(-1.2, 2.2);
+      ctx.quadraticCurveTo(-3.2, bladeSpan * 0.58, -0.5, bladeSpan);
+      ctx.quadraticCurveTo(2.4, bladeSpan * 0.62, 1.6, 2.2);
+      ctx.closePath();
+      ctx.fill();
       ctx.stroke();
 
+      ctx.restore();
       ctx.restore();
     };
 
@@ -343,14 +427,19 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
         ctx.fillRect(0, 0, width, height);
       }
 
+      const clockOffset = clockOffsetMsRef ? clockOffsetMsRef.current : localClockOffsetRef.current;
+      const syncedNowMs = Date.now() + clockOffset;
+
       let displayMult = r.multiplier;
       let displayElapsed = r.elapsedMs;
       if (r.phase === 'flying') {
-        if (flightClockStartRef.current === null) {
-          flightClockStartRef.current = now - r.elapsedMs;
-        }
-        displayElapsed = Math.max(0, now - flightClockStartRef.current);
+        const roundStartTime = r.roundStartTime ?? r.phaseStartedAt;
+        displayElapsed = Math.max(0, syncedNowMs - roundStartTime);
         displayMult = multiplierAtElapsedMs(displayElapsed);
+      } else if (r.phase === 'crashed') {
+        const crashMult = r.crashMultiplier ?? r.multiplier;
+        displayMult = crashMult;
+        displayElapsed = Math.max(0, elapsedMsForMultiplier(crashMult));
       }
 
       const padLeft = 26;
@@ -362,20 +451,35 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
       const plotW = Math.max(100, width - padLeft - padRight);
       const plotH = Math.max(90, height - padTop - padBottom);
 
-      // Classic Aviator rotating sunburst rays radiating from bottom-left origin
+      // Crisp Ultra-HD alternating sunburst rays radiating from bottom-left origin
+      // matching the attached artwork's dense dark/charcoal beam pattern
       ctx.save();
       ctx.beginPath();
       ctx.rect(originX, 0, width - originX, originY);
       ctx.clip();
 
-      const rayCount = boosterRef.current.allocation.sunburstRayCount;
-      const maxRayLen = Math.hypot(width, height) * 1.3;
-      const spinAngle = r.phase === 'flying' ? timeSec * 0.11 : timeSec * 0.025;
+      const rayCount =
+        boosterRef.current.allocation.thermalState === 'throttled'
+          ? 28
+          : Math.max(48, boosterRef.current.allocation.sunburstRayCount * 2);
+      const maxRayLen = Math.hypot(width, height) * 1.35;
+      const spinAngle = r.phase === 'flying' ? timeSec * 0.085 : timeSec * 0.02;
+      const rayGrad = ctx.createRadialGradient(
+        originX,
+        originY,
+        0,
+        originX,
+        originY,
+        maxRayLen * 0.88
+      );
+      rayGrad.addColorStop(0, 'rgba(255, 255, 255, 0.075)');
+      rayGrad.addColorStop(0.55, 'rgba(255, 255, 255, 0.055)');
+      rayGrad.addColorStop(1, 'rgba(255, 255, 255, 0.02)');
+      ctx.fillStyle = rayGrad;
       for (let i = 0; i < rayCount; i++) {
         if (i % 2 === 0) continue;
         const a1 = (i / rayCount) * Math.PI * 2 + spinAngle;
-        const a2 = ((i + 0.55) / rayCount) * Math.PI * 2 + spinAngle;
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.032)';
+        const a2 = ((i + 0.92) / rayCount) * Math.PI * 2 + spinAngle;
         ctx.beginPath();
         ctx.moveTo(originX, originY);
         ctx.lineTo(originX + Math.cos(a1) * maxRayLen, originY + Math.sin(a1) * maxRayLen);
@@ -385,43 +489,45 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
       }
       ctx.restore();
 
-      // Glowing dotted Y-axis (left) & X-axis (bottom) matching Aviator reference
-      const yDotCount = 12;
+      // Glowing crisp dotted Y-axis (left) & X-axis (bottom)
+      const yDotCount = 10;
       const yScroll = r.phase === 'flying' ? (displayElapsed * 0.035) % (plotH / yDotCount) : 0;
       for (let i = 0; i <= yDotCount; i++) {
         const dy = originY - (plotH / yDotCount) * i + yScroll;
         if (dy < padTop || dy > originY) continue;
-        ctx.fillStyle = '#38BDF8';
+        ctx.fillStyle = '#29B6F6';
         ctx.beginPath();
-        ctx.arc(originX - 11, dy, 1.8, 0, Math.PI * 2);
+        ctx.arc(originX - 11, dy, 2.2, 0, Math.PI * 2);
         ctx.fill();
       }
 
-      const xDotCount = 16;
+      const xDotCount = 7;
       const xScroll = r.phase === 'flying' ? (displayElapsed * 0.04) % (plotW / xDotCount) : 0;
       for (let i = 0; i <= xDotCount; i++) {
         const dx = originX + (plotW / xDotCount) * i - xScroll;
         if (dx < originX || dx > width - padRight) continue;
-        ctx.fillStyle = 'rgba(226, 232, 240, 0.75)';
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
         ctx.beginPath();
-        ctx.arc(dx, originY + 12, 1.7, 0, Math.PI * 2);
+        ctx.arc(dx, originY + 12, 2.2, 0, Math.PI * 2);
         ctx.fill();
       }
 
-      // Thin axis lines
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+      // Pixel-snapped crisp hairline axis lines
+      const crispX = Math.floor(originX) + 0.5;
+      const crispY = Math.floor(originY) + 0.5;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(originX, padTop);
-      ctx.lineTo(originX, originY);
-      ctx.lineTo(width - padRight, originY);
+      ctx.moveTo(crispX, padTop);
+      ctx.lineTo(crispX, crispY);
+      ctx.lineTo(width - padRight, crispY);
       ctx.stroke();
 
       if (r.phase === 'betting') {
-        const idleX = originX + 52;
-        const idleY = originY - 6 + Math.sin(timeSec * 3.2) * 1.5;
-        smoothPosRef.current = { x: idleX, y: idleY, angle: -0.06, initialized: true };
-        drawAviatorPlane(idleX, idleY, -0.06, false, timeSec);
+        const idleX = originX + 16;
+        const idleY = originY - 6;
+        smoothPosRef.current = { x: idleX, y: idleY, angle: -0.04, initialized: true };
+        drawAviatorPlane(idleX, idleY, -0.04, false, timeSec);
 
         if (propellerWrapRef.current) {
           propellerWrapRef.current.style.display = 'flex';
@@ -435,70 +541,107 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
           phaseSubtextRef.current.className =
             'font-display text-[15px] sm:text-lg md:text-[22px] font-semibold tracking-[0.08em] sm:tracking-[0.11em] md:tracking-[0.13em] text-white uppercase leading-none whitespace-nowrap select-none';
         }
-        const remainingMs = Math.max(0, (r.bettingEndsAt ?? Date.now()) - Date.now());
+        const remainingMs = Math.max(0, (r.bettingEndsAt ?? syncedNowMs) - syncedNowMs);
         if (progressWrapRef.current) {
           progressWrapRef.current.style.display = 'block';
         }
         if (progressBarRef.current) {
-          const pct = Math.max(0, Math.min(100, (remainingMs / 5500) * 100));
+          const pct = Math.max(0, Math.min(100, (remainingMs / BETTING_DURATION_MS) * 100));
           progressBarRef.current.style.transform = `scaleX(${pct / 100})`;
           progressBarRef.current.style.opacity = '1';
         }
       } else if (r.phase === 'flying') {
-        const normT = 1 - Math.exp(-displayElapsed / 7800);
-        const startX = originX + 52;
-        const startY = originY - 6;
-        const maxFlightX = originX + plotW * 0.85;
-        const maxFlightY = originY - plotH * 0.82;
+        // Dynamic auto-scaling X (time) & Y (multiplier) axes driven strictly by server-synced elapsedMs.
+        // Reserves exact nose+propeller clearance on the right so the full Ultra-HD plane never clips.
+        const planeScale = Math.min(1.26, Math.max(0.88, width / 435));
+        const planeFrontPad = 82 * planeScale + 12;
+        const planeTopPad = 48 * planeScale + 10;
+        const maxAxisTimeMs = Math.max(8500, displayElapsed * 1.15);
+        const rawMult = Math.pow(Math.E, GROWTH_RATE_PER_MS * displayElapsed);
+        const maxAxisMult = Math.max(2.0, 1 + (rawMult - 1) * 1.18);
+        const usableW = Math.max(100, plotW - planeFrontPad);
+        const usableH = Math.max(70, plotH - planeTopPad);
 
-        // Smooth asymptotic climb + natural cruise hover at altitude
-        const hoverBlend = Math.min(1, Math.pow(normT / 0.35, 2));
-        const hoverWaveY = Math.sin(displayElapsed * 0.0021) * 10 * hoverBlend;
-        const hoverWaveX = Math.cos(displayElapsed * 0.0014) * 5 * hoverBlend;
+        const mapCurvePoint = (tMs: number) => {
+          const nx = Math.max(0, Math.min(1, tMs / maxAxisTimeMs));
+          const tipNx = Math.max(0.001, Math.min(1, displayElapsed / maxAxisTimeMs));
+          const tipExpNy = Math.max(0, Math.min(1, (rawMult - 1) / (maxAxisMult - 1)));
+          const ny = Math.max(0, Math.min(1, tipExpNy * Math.pow(nx / tipNx, 1.92)));
+          return {
+            x: originX + nx * usableW,
+            y: originY - ny * usableH,
+          };
+        };
 
-        const targetX = startX + (maxFlightX - startX) * normT + hoverWaveX;
-        const targetY =
-          startY - (startY - maxFlightY) * Math.pow(normT, 0.86) + hoverWaveY;
+        const sampleCount = 44;
+        const clampCurvePoint = (tMs: number) => {
+          const basePt = mapCurvePoint(tMs);
+          return {
+            x: basePt.x,
+            y: Math.max(padTop + planeTopPad * 0.65, Math.min(originY - 4, basePt.y)),
+          };
+        };
 
-        const damp = 1 - Math.exp(-dtSec * 14);
-        if (!smoothPosRef.current.initialized) {
-          smoothPosRef.current = { x: targetX, y: targetY, angle: -0.22, initialized: true };
-        } else {
-          smoothPosRef.current.x += (targetX - smoothPosRef.current.x) * damp;
-          smoothPosRef.current.y += (targetY - smoothPosRef.current.y) * damp;
-        }
+        const curveEnd = clampCurvePoint(displayElapsed);
+        const prevPt = clampCurvePoint(Math.max(0, displayElapsed - Math.max(60, displayElapsed * 0.05)));
 
-        const endX = smoothPosRef.current.x;
-        const endY = smoothPosRef.current.y;
-        const ctrlX = originX + (endX - originX) * 0.56;
-        const ctrlY = originY - (originY - endY) * 0.14;
-
-        // Solid crimson gradient fill beneath trajectory
-        const areaGrad = ctx.createLinearGradient(0, endY, 0, originY);
-        areaGrad.addColorStop(0, 'rgba(229, 25, 55, 0.44)');
-        areaGrad.addColorStop(1, 'rgba(168, 14, 38, 0.16)');
+        // Solid translucent crimson gradient fill beneath the sweeping arc (ends cleanly behind tail)
+        const areaGrad = ctx.createLinearGradient(0, curveEnd.y, 0, originY);
+        areaGrad.addColorStop(0, 'rgba(255, 22, 48, 0.56)');
+        areaGrad.addColorStop(0.58, 'rgba(205, 10, 38, 0.28)');
+        areaGrad.addColorStop(1, 'rgba(110, 6, 20, 0.10)');
         ctx.fillStyle = areaGrad;
         ctx.beginPath();
         ctx.moveTo(originX, originY);
-        ctx.quadraticCurveTo(ctrlX, ctrlY, endX, endY);
-        ctx.lineTo(endX, originY);
+        for (let i = 1; i <= sampleCount; i++) {
+          const pt = clampCurvePoint((displayElapsed * i) / sampleCount);
+          ctx.lineTo(pt.x, pt.y);
+        }
+        ctx.lineTo(curveEnd.x, originY);
         ctx.closePath();
         ctx.fill();
 
-        // Vivid red trajectory stroke
-        ctx.strokeStyle = '#E51937';
-        ctx.lineWidth = 3.5;
+        // Multi-pass Ultra-HD trajectory bloom + razor-sharp crimson core stroke
+        if (boosterRef.current.allocation.effects.enableGlow) {
+          ctx.strokeStyle = 'rgba(255, 24, 54, 0.30)';
+          ctx.lineWidth = 9;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          ctx.moveTo(originX, originY);
+          for (let i = 1; i <= sampleCount; i++) {
+            const pt = clampCurvePoint((displayElapsed * i) / sampleCount);
+            ctx.lineTo(pt.x, pt.y);
+          }
+          ctx.stroke();
+        }
+        ctx.strokeStyle = '#FF1736';
+        ctx.lineWidth = 3.8;
         ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
         ctx.beginPath();
         ctx.moveTo(originX, originY);
-        ctx.quadraticCurveTo(ctrlX, ctrlY, endX, endY);
+        for (let i = 1; i <= sampleCount; i++) {
+          const pt = clampCurvePoint((displayElapsed * i) / sampleCount);
+          ctx.lineTo(pt.x, pt.y);
+        }
         ctx.stroke();
 
-        const tx = endX - ctrlX;
-        const ty = endY - ctrlY;
-        const targetAngle = Math.max(-0.22, Math.min(-0.06, Math.atan2(ty, tx) * 0.55));
-        smoothPosRef.current.angle += (targetAngle - smoothPosRef.current.angle) * damp;
-        drawAviatorPlane(endX, endY, smoothPosRef.current.angle, true, timeSec);
+        // Lock plane tail cleanly to curve endpoint with steady climb angle (no up-down bobbing)
+        const dx = curveEnd.x - prevPt.x;
+        const dy = curveEnd.y - prevPt.y;
+        const rawSlopeAngle = dx > 0.01 ? Math.atan2(dy, dx) : -0.14;
+        const targetAngle = Math.max(-0.34, Math.min(-0.04, rawSlopeAngle * 0.42));
+        const damp = 1 - Math.exp(-dtSec * 14);
+        smoothPosRef.current = {
+          x: curveEnd.x,
+          y: curveEnd.y,
+          angle: smoothPosRef.current.initialized
+            ? smoothPosRef.current.angle + (targetAngle - smoothPosRef.current.angle) * damp
+            : targetAngle,
+          initialized: true,
+        };
+        drawAviatorPlane(curveEnd.x, curveEnd.y, smoothPosRef.current.angle, true, timeSec);
 
         if (propellerWrapRef.current) {
           propellerWrapRef.current.style.display = 'none';
@@ -507,7 +650,7 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
           multiplierTextRef.current.style.display = 'block';
           multiplierTextRef.current.textContent = `${displayMult.toFixed(2)}x`;
           multiplierTextRef.current.className =
-            'font-display font-extrabold tracking-tight tabular-nums text-5xl sm:text-6xl text-white select-none drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]';
+            'font-display font-bold tracking-[-0.025em] tabular-nums text-[64px] sm:text-[76px] leading-none text-white select-none drop-shadow-[0_2px_8px_rgba(0,0,0,0.45)]';
         }
         if (phaseSubtextRef.current) {
           phaseSubtextRef.current.textContent = '';
@@ -519,29 +662,35 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
           progressBarRef.current.style.opacity = '0';
         }
       } else {
-        // Crashed — nose-dive smoothly downward from exact last airborne position
+        // Crashed — compute exact crashPoint coordinates and animate plane fly-away from there
         if (crashClockStartRef.current === null) {
           crashClockStartRef.current = now;
         }
+        const crashMult = r.crashMultiplier ?? r.multiplier;
+        const crashElapsedTarget = Math.max(0, elapsedMsForMultiplier(crashMult));
+        const planeScale = Math.min(1.26, Math.max(0.88, width / 435));
+        const planeFrontPad = 82 * planeScale + 12;
+        const planeTopPad = 48 * planeScale + 10;
+        const maxAxisTimeMs = Math.max(8500, crashElapsedTarget * 1.15);
+        const maxAxisMult = Math.max(2.0, 1 + (crashMult - 1) * 1.18);
+        const usableW = Math.max(100, plotW - planeFrontPad);
+        const usableH = Math.max(70, plotH - planeTopPad);
+        const nx = Math.max(0, Math.min(1, crashElapsedTarget / maxAxisTimeMs));
+        const ny = Math.max(0, Math.min(1, (crashMult - 1) / (maxAxisMult - 1)));
+        const baseX = crashElapsedTarget <= 0 ? originX + 16 : originX + nx * usableW;
+        const baseY = crashElapsedTarget <= 0 ? originY - 6 : originY - ny * usableH;
+
         const crashElapsed = Math.max(0, now - crashClockStartRef.current);
         const departProgress = Math.min(1, crashElapsed / 1350);
-        const dropEase = Math.pow(departProgress, 1.55);
+        const departEase = Math.pow(departProgress, 1.35);
 
-        let baseX = smoothPosRef.current.x;
-        let baseY = smoothPosRef.current.y;
-        const startAngle = smoothPosRef.current.initialized ? smoothPosRef.current.angle : -0.14;
-        if (!smoothPosRef.current.initialized || baseX <= originX) {
-          const normT = 1 - Math.exp(-r.elapsedMs / 7800);
-          baseX = originX + 52 + (plotW * 0.85 - 52) * normT;
-          baseY = originY - 6 - (plotH * 0.82 - 6) * Math.pow(normT, 0.86);
-        }
+        const startAngle = smoothPosRef.current.initialized ? smoothPosRef.current.angle : -0.18;
+        const flyX = baseX + departEase * (width - baseX + 120);
+        const flyY = baseY - departEase * (baseY + 80);
+        const flyAngle = startAngle + (-0.38 - startAngle) * Math.min(1, departProgress * 1.4);
 
-        const fallX = baseX + departProgress * 110;
-        const fallY = baseY + dropEase * (height - baseY + 75);
-        const diveAngle = startAngle + (0.85 - startAngle) * Math.min(1, departProgress * 1.6);
-
-        if (fallX < width + 60 && fallY < height + 60) {
-          drawAviatorPlane(fallX, fallY, diveAngle, true, timeSec);
+        if (flyX < width + 80 && flyY > -80) {
+          drawAviatorPlane(flyX, flyY, flyAngle, true, timeSec);
         }
 
         if (propellerWrapRef.current) {
@@ -549,9 +698,9 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
         }
         if (multiplierTextRef.current) {
           multiplierTextRef.current.style.display = 'block';
-          multiplierTextRef.current.textContent = `${(r.crashMultiplier ?? r.multiplier).toFixed(2)}x`;
+          multiplierTextRef.current.textContent = `${crashMult.toFixed(2)}x`;
           multiplierTextRef.current.className =
-            'font-display font-extrabold tracking-tight tabular-nums text-5xl sm:text-6xl text-[#E51937] select-none';
+            'font-display font-bold tracking-[-0.025em] tabular-nums text-[64px] sm:text-[76px] leading-none text-[#E51937] select-none';
         }
         if (phaseSubtextRef.current) {
           phaseSubtextRef.current.textContent = 'FLEW AWAY!';
@@ -580,19 +729,20 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
   const showBanner = lastWinBanner && Date.now() - lastWinBanner.timestamp < 4500;
 
   return (
-    <div className="bg-[#0B0C0F] border border-[#23252C] rounded-2xl overflow-hidden">
-      {/* Classic Amber Header Strip */}
-      <div className="bg-[#D48806] text-white text-[11px] font-extrabold tracking-widest text-center py-1 uppercase shadow-sm">
-        LIVE GAME · {round.roundId}
+    <div className="bg-[#07080A] border border-[#26282E] rounded-2xl overflow-hidden">
+      <div
+        data-testid="fun-mode-banner"
+        className="w-full bg-[#D89116] text-white font-display text-[11px] sm:text-xs font-extrabold tracking-[0.06em] uppercase text-center py-1 select-none"
+      >
+        FUN MODE
       </div>
-
       <div
         ref={containerRef}
         data-testid="aviator-flight-stage"
         data-phase={round.phase}
-        className="relative w-full h-[250px] sm:h-[310px] lg:h-[340px] bg-[#07080A] overflow-hidden select-none"
+        className="relative w-full h-[250px] sm:h-[310px] lg:h-[340px] bg-[#07080A] overflow-hidden select-none [contain:layout_paint]"
       >
-        <canvas ref={canvasRef} className="block w-full h-full" />
+        <canvas ref={canvasRef} className="block w-full h-full transform-gpu" />
 
         {/* Center Readout: Waiting Propeller Spinner / Flying Multiplier / Flew Away */}
         <div
@@ -695,7 +845,7 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
           <div
             ref={multiplierTextRef}
             data-testid="live-multiplier"
-            className={`font-display font-extrabold tracking-tight tabular-nums text-5xl sm:text-6xl text-white ${
+            className={`font-display font-bold tracking-[-0.025em] tabular-nums text-[64px] sm:text-[76px] leading-none text-white ${
               round.phase === 'betting' ? 'hidden' : 'block'
             }`}
           >
@@ -740,7 +890,7 @@ export const AviatorCanvas: React.FC<AviatorCanvasProps> = ({
         {showBanner && lastWinBanner && (
           <div
             data-testid="cashout-banner"
-            className="pointer-events-none absolute top-3 right-3 bg-[#22B122] text-white px-3.5 py-2 rounded-xl shadow-lg flex items-center gap-3 border border-emerald-300/30"
+            className="pointer-events-none absolute top-3 right-3 bg-[#28A745] text-white px-3.5 py-2 rounded-xl flex items-center gap-3 border border-white/25 av-pop-in will-change-transform"
           >
             <div className="text-left">
               <div className="text-[10px] font-bold uppercase tracking-wider opacity-90">

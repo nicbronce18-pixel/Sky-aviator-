@@ -19,21 +19,24 @@ service cloud.firestore {
       return resource.data;
     }
 
+    // Authenticated user check (allows both Google SSO and email/password accounts to access their own records)
     function isSignedIn() {
-      return request.auth != null && request.auth.token.email_verified == true;
+      return request.auth != null;
     }
 
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    // Admin verification relies on verified email/UID allowlist or server-managed /admins/{uid} document.
+    // Admin verification STRICTLY requires verified email claims or server-managed /admins/{uid} document.
     // Never trusts unverified emails or client-supplied custom fields.
     function isAdmin() {
       return isSignedIn() && (
         request.auth.uid == 'KFkqZ6Kfmteus8kCBAqIVPFikjB3' ||
-        request.auth.token.email == 'brojakumar67@gmail.com' ||
-        request.auth.token.email == 'nicbronce18@gmail.com' ||
+        (request.auth.token.email_verified == true && (
+          request.auth.token.email == 'brojakumar67@gmail.com' ||
+          request.auth.token.email == 'nicbronce18@gmail.com'
+        )) ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -142,14 +145,13 @@ service cloud.firestore {
       ]) && data.keys().hasOnly([
         'userId', 'referenceCode', 'utr', 'upiId', 'amount', 'status',
         'verifiedViaSms', 'mismatchCode', 'rejectionReason', 'smsAmount',
-        'createdAt', 'updatedAt'
+        'methodKind', 'createdAt', 'updatedAt'
       ]) &&
       data.userId is string && data.userId == userId && data.userId.size() >= 1 && data.userId.size() <= 128 &&
       data.referenceCode is string && data.referenceCode.size() >= 9 && data.referenceCode.size() <= 32 &&
-      data.referenceCode.matches('^QR-[A-Z0-9]{6,12}$') &&
-      data.utr is string && data.utr.size() == 12 && data.utr.matches('^[0-9]{12}$') &&
+      data.referenceCode.matches('^(QR|BD)-[A-Z0-9]{6,12}$') &&
+      data.utr is string && data.utr.size() >= 8 && data.utr.size() <= 22 && data.utr.matches('^[A-Za-z0-9]+$') &&
       data.upiId is string && data.upiId.size() >= 3 && data.upiId.size() <= 80 &&
-      // Strict minimum deposit enforcement: ₹100 to ₹25,000
       data.amount is number && data.amount >= 100 && data.amount <= 25000 &&
       data.status is string && data.status in ['pending', 'approved', 'rejected'] &&
       data.verifiedViaSms is bool &&
@@ -157,8 +159,27 @@ service cloud.firestore {
       data.mismatchCode in ['', 'UTR_NOT_FOUND', 'UTR_MISMATCH', 'AMOUNT_MISMATCH', 'SMS_ALREADY_USED', 'INVALID_STATUS'] &&
       data.rejectionReason is string && data.rejectionReason.size() <= 240 &&
       data.smsAmount is number && data.smsAmount >= 0 && data.smsAmount <= 1000000 &&
+      (!('methodKind' in data) || (data.methodKind is string && data.methodKind in ['upi', 'bank'])) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data, userId) {
+      return data.keys().hasAll([
+        'userId', 'category', 'title', 'body', 'severity', 'read', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'userId', 'category', 'title', 'body', 'referenceId', 'statusTag',
+        'severity', 'read', 'createdAt'
+      ]) &&
+      data.userId is string && data.userId == userId && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+      data.category is string && data.category in ['withdrawal', 'deposit', 'issue', 'system'] &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+      data.body is string && data.body.size() >= 1 && data.body.size() <= 600 &&
+      (!('referenceId' in data) || (data.referenceId is string && data.referenceId.size() <= 48)) &&
+      (!('statusTag' in data) || (data.statusTag is string && data.statusTag.size() <= 24)) &&
+      data.severity is string && data.severity in ['info', 'success', 'warning', 'error'] &&
+      data.read is bool &&
+      data.createdAt is timestamp;
     }
 
     // Server-managed admin role registry (read own doc or by admin; client writes always forbidden)
@@ -282,6 +303,21 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'verifiedViaSms', 'mismatchCode', 'rejectionReason', 'smsAmount', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /notifications/{notificationId} {
+        allow get: if isValidId(userId) && isValidId(notificationId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && ((isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin());
+        allow create: if isValidId(userId) && isValidId(notificationId) && (isOwner(userId) || isAdmin()) &&
+          isValidNotification(incoming(), userId) &&
+          incoming().createdAt == request.time;
+        allow update: if isValidId(userId) && isValidId(notificationId) &&
+          isValidNotification(incoming(), userId) &&
+          isOwner(userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['read']);
         allow delete: if false;
       }
     }
