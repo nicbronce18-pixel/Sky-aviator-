@@ -61,6 +61,7 @@ import {
   validateRazorpayOrderInput,
   verifyRazorpaySignature,
 } from './src/shared/razorpayLogic.ts';
+import { normalizeIdempotencyKey } from './src/shared/paymentFlowLogic.ts';
 import {
   WEBHOOK_MAX_RETRY_ATTEMPTS,
   computeWebhookRetryDelayMs,
@@ -342,6 +343,7 @@ interface WebhookRetryJob {
 const processedWebhookEventIds = new Set<string>();
 const creditedPaymentIds = new Set<string>();
 const webhookInFlightLocks = new Set<string>();
+const idempotencyKeyToOrderId = new Map<string, string>();
 const webhookAuditLogs: WebhookAuditRecord[] = [];
 const webhookRetryQueue: WebhookRetryJob[] = [];
 
@@ -3508,6 +3510,36 @@ async function createAppServer() {
     }
 
     const receipt = buildRazorpayReceipt(req.body?.receipt);
+    const idempotencyKey = normalizeIdempotencyKey(
+      req.header('Idempotency-Key') || req.body?.idempotencyKey
+    );
+    const scopedIdempotencyKey = idempotencyKey ? `${acc.key}::${idempotencyKey}` : null;
+
+    if (scopedIdempotencyKey) {
+      const existingOrderId = idempotencyKeyToOrderId.get(scopedIdempotencyKey);
+      const existingOrder = existingOrderId ? razorpayOrders.get(existingOrderId) : null;
+      if (existingOrder && Date.now() - existingOrder.createdAt < 15 * 60 * 1000) {
+        if (
+          existingOrder.amountPaise !== validation.amountPaise ||
+          existingOrder.currency.toUpperCase() !== validation.currency.toUpperCase()
+        ) {
+          res.status(409).json({
+            code: 'IDEMPOTENCY_MISMATCH',
+            error: 'This idempotency key was already used with a different amount or currency.',
+          });
+          return;
+        }
+        res.status(200).json({
+          order_id: existingOrder.orderId,
+          amount: existingOrder.amountPaise,
+          currency: existingOrder.currency,
+          key_id: keyId,
+          mode: keyId.startsWith('rzp_live_') ? 'live' : 'test',
+          idempotentReplay: true,
+        });
+        return;
+      }
+    }
 
     try {
       const order = await client.orders.create({
@@ -3516,6 +3548,7 @@ async function createAppServer() {
         receipt,
         notes: {
           accountKey: acc.key,
+          ...(idempotencyKey ? { idempotencyKey } : {}),
         },
       });
 
@@ -3534,6 +3567,13 @@ async function createAppServer() {
         createdAt: Date.now(),
         paidAt: null,
       });
+      if (scopedIdempotencyKey) {
+        idempotencyKeyToOrderId.set(scopedIdempotencyKey, orderId);
+        if (idempotencyKeyToOrderId.size > 2000) {
+          const oldestKey = idempotencyKeyToOrderId.keys().next().value;
+          if (oldestKey) idempotencyKeyToOrderId.delete(oldestKey);
+        }
+      }
       persistWalletLedger();
 
       res.status(201).json({
@@ -3542,6 +3582,7 @@ async function createAppServer() {
         currency: orderCurrency,
         key_id: keyId,
         mode: keyId.startsWith('rzp_live_') ? 'live' : 'test',
+        idempotentReplay: false,
       });
     } catch (err) {
       const classified = classifyRazorpayErrorStatus(err);
@@ -3765,6 +3806,182 @@ async function createAppServer() {
       status: fetchedStatus,
       wallet: creditResult.wallet,
     });
+  });
+
+  // Authoritative server-side payment status endpoint (never trusts URL/client flags).
+  // Re-queries Razorpay API directly when order is still pending and credits atomically if captured.
+  app.get('/api/payments/:orderId/status', async (req, res) => {
+    const acc = getSessionFromReq(req);
+    const rawOrderId = typeof req.params.orderId === 'string' ? req.params.orderId.trim() : '';
+    const orderId = rawOrderId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 96);
+    if (!orderId) {
+      res.status(400).json({ status: 'failed', verified: false, error: 'Invalid order ID.' });
+      return;
+    }
+
+    const storedOrder = razorpayOrders.get(orderId);
+    if (!storedOrder) {
+      res.status(404).json({
+        status: 'failed',
+        verified: false,
+        code: 'ORDER_NOT_FOUND',
+        error: 'Payment order not found on server.',
+      });
+      return;
+    }
+
+    if (storedOrder.accountKey !== acc.key) {
+      res.status(403).json({
+        status: 'pending',
+        verified: false,
+        code: 'ACCOUNT_MISMATCH',
+        error: 'This payment order belongs to a different account session.',
+      });
+      return;
+    }
+
+    if (storedOrder.status === 'paid') {
+      res.json({
+        status: 'succeeded',
+        verified: true,
+        credited: false,
+        orderId: storedOrder.orderId,
+        paymentId: storedOrder.paymentId,
+        amountPaise: storedOrder.amountPaise,
+        currency: storedOrder.currency,
+        wallet: acc.wallet,
+      });
+      return;
+    }
+
+    if (Date.now() - storedOrder.createdAt > RAZORPAY_ORDER_TTL_MS) {
+      res.json({
+        status: 'cancelled',
+        verified: false,
+        code: 'ORDER_EXPIRED',
+        orderId: storedOrder.orderId,
+        amountPaise: storedOrder.amountPaise,
+        currency: storedOrder.currency,
+        message: 'Payment session expired. Start a new deposit when ready.',
+      });
+      return;
+    }
+
+    const client = createRazorpayClient();
+    if (!client) {
+      res.json({
+        status: 'pending',
+        verified: false,
+        retryable: true,
+        orderId: storedOrder.orderId,
+        amountPaise: storedOrder.amountPaise,
+        currency: storedOrder.currency,
+        message: 'Waiting for payment gateway confirmation.',
+      });
+      return;
+    }
+
+    try {
+      const listing = (await client.orders.fetchPayments(orderId)) as {
+        items?: Array<{
+          id?: string;
+          order_id?: string;
+          amount?: number;
+          currency?: string;
+          status?: string;
+        }>;
+      };
+      const items = Array.isArray(listing?.items) ? listing.items : [];
+      const matching = items.filter(
+        (p) =>
+          p &&
+          String(p.order_id || '') === orderId &&
+          Number(p.amount) === storedOrder.amountPaise &&
+          String(p.currency || '').toUpperCase() === storedOrder.currency.toUpperCase()
+      );
+
+      let capturedPayment = matching.find(
+        (p) => String(p.status || '').toLowerCase() === 'captured' && p.id
+      );
+
+      if (!capturedPayment) {
+        const authorized = matching.find(
+          (p) => String(p.status || '').toLowerCase() === 'authorized' && p.id
+        );
+        if (authorized?.id) {
+          try {
+            const cap = (await client.payments.capture(
+              String(authorized.id),
+              storedOrder.amountPaise,
+              storedOrder.currency
+            )) as { id?: string; status?: string };
+            if (String(cap?.status || '').toLowerCase() === 'captured') {
+              capturedPayment = { ...authorized, status: 'captured' };
+            }
+          } catch {
+            // Keep pending; webhook or next poll will confirm final settlement
+          }
+        }
+      }
+
+      if (capturedPayment?.id) {
+        const creditResult = creditOrderAtomically({
+          storedOrder,
+          paymentId: String(capturedPayment.id),
+          source: 'checkout_verify',
+          eventId: `status_poll_${orderId}_${capturedPayment.id}`,
+          eventType: 'payment.captured',
+          attempt: 1,
+        });
+        res.json({
+          status: 'succeeded',
+          verified: true,
+          credited: creditResult.credited,
+          orderId: storedOrder.orderId,
+          paymentId: String(capturedPayment.id),
+          amountPaise: storedOrder.amountPaise,
+          currency: storedOrder.currency,
+          wallet: creditResult.wallet ?? acc.wallet,
+        });
+        return;
+      }
+
+      const hasInFlight = matching.some((p) => {
+        const st = String(p.status || '').toLowerCase();
+        return st === 'created' || st === 'authorized' || st === 'pending';
+      });
+      if (matching.length > 0 && !hasInFlight && matching.every((p) => String(p.status || '').toLowerCase() === 'failed')) {
+        res.json({
+          status: 'failed',
+          verified: false,
+          orderId: storedOrder.orderId,
+          amountPaise: storedOrder.amountPaise,
+          currency: storedOrder.currency,
+          message: 'Payment attempt failed. No amount was credited.',
+        });
+        return;
+      }
+
+      res.json({
+        status: 'pending',
+        verified: false,
+        retryable: true,
+        orderId: storedOrder.orderId,
+        amountPaise: storedOrder.amountPaise,
+        currency: storedOrder.currency,
+        message: 'Waiting for gateway confirmation…',
+      });
+    } catch {
+      res.json({
+        status: 'pending',
+        verified: false,
+        retryable: true,
+        orderId: storedOrder.orderId,
+        amountPaise: storedOrder.amountPaise,
+        currency: storedOrder.currency,
+        message: 'Temporarily unable to reach gateway. Will re-check automatically.',
+      });
+    }
   });
 
   app.post('/api/cashier/deposit/qr-request', async (req, res) => {

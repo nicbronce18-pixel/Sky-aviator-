@@ -11,6 +11,7 @@ import { CashierModal, type DepositRecord } from './components/CashierModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LiveBetsFeed } from './components/LiveBetsFeed';
 import { OfflineIndicator } from './components/PWAControls';
+import { PaymentCallbackBanner } from './components/PaymentCallbackBanner';
 import { ProvablyFairModal } from './components/ProvablyFairModal';
 import { SkyAviatorLandingPage } from './components/SkyAviatorLandingPage';
 import {
@@ -23,7 +24,24 @@ import {
   WalletToastStack,
   type WalletToastItem,
 } from './components/withdrawal/PaymentBadges';
+import { useAuth } from './context/AuthContext';
 import { authFetch, authFetchJson } from './lib/authApi';
+import {
+  loadAppSettings,
+  loadBalanceSnapshot,
+  loadBetHistory,
+  roundCurrency,
+  saveAppSettings,
+  saveBalanceSnapshot,
+  saveBetHistory,
+} from './lib/storage';
+import {
+  MAX_BET_HISTORY_ENTRIES,
+  STORAGE_KEYS,
+  getUserBalanceKey,
+  getUserHistoryKey,
+  type BetRecord,
+} from './shared/localPersistenceTypes';
 import {
   auth,
   signInWithGoogle,
@@ -133,7 +151,38 @@ const DEFAULT_LOBBY_STATS: RoundLobbyStats = {
   totalWinUsd: 0,
 };
 
+function toLocalBetRecord(rec: SettledBetRecord): BetRecord {
+  return {
+    id: rec.id,
+    roundId: rec.roundId,
+    panelIndex: rec.panelIndex,
+    betAmount: roundCurrency(rec.amount),
+    multiplier: roundCurrency(rec.cashoutMultiplier || 0),
+    payout: roundCurrency(rec.payout || 0),
+    status: rec.status === 'won' ? 'won' : 'lost',
+    timestamp: rec.createdAt || Date.now(),
+  };
+}
+
+function fromLocalBetRecord(rec: BetRecord, userId: string): SettledBetRecord {
+  return {
+    id: rec.id,
+    userId,
+    roundId: rec.roundId,
+    panelIndex: rec.panelIndex,
+    amount: roundCurrency(rec.betAmount),
+    autoCashout: 0,
+    cashoutMultiplier: roundCurrency(rec.multiplier),
+    payout: roundCurrency(rec.payout),
+    profit: roundCurrency(rec.payout - rec.betAmount),
+    status: rec.status === 'won' ? 'won' : 'lost',
+    serverSeedHash: '',
+    createdAt: rec.timestamp,
+  };
+}
+
 function AviatorDeckApp() {
+  const { logout: logoutLocalAuth, syncExternalIdentity } = useAuth();
   const [guestSessionId] = useState<string>(() => getOrCreateGuestSessionId());
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -142,11 +191,16 @@ function AviatorDeckApp() {
   const [history, setHistory] = useState<RoundHistoryItem[]>([]);
   const [liveBets, setLiveBets] = useState<LiveBetEntry[]>([]);
   const [previousRoundBets, setPreviousRoundBets] = useState<LiveBetEntry[]>([]);
-  const [myBets, setMyBets] = useState<SettledBetRecord[]>([]);
-  const [lobbyStats, setLobbyStats] = useState<RoundLobbyStats>(DEFAULT_LOBBY_STATS);
-  const [wallet, setWallet] = useState<WalletSummary>(
-    () => readCachedWallet(guestSessionId) ?? DEFAULT_WALLET
+  const [myBets, setMyBets] = useState<SettledBetRecord[]>(() =>
+    loadBetHistory(guestSessionId).map((rec) => fromLocalBetRecord(rec, guestSessionId))
   );
+  const [lobbyStats, setLobbyStats] = useState<RoundLobbyStats>(DEFAULT_LOBBY_STATS);
+  const [wallet, setWallet] = useState<WalletSummary>(() => {
+    const cached = readCachedWallet(guestSessionId);
+    if (cached) return cached;
+    const snap = loadBalanceSnapshot(guestSessionId, undefined, 0);
+    return snap.balance > 0 ? { ...DEFAULT_WALLET, balance: snap.balance } : DEFAULT_WALLET;
+  });
   const [paymentMethods, setPaymentMethods] = useState<SavedPaymentMethod[]>([]);
   const [withdrawals, setWithdrawals] = useState<WithdrawalRecord[]>([]);
   const [depositHistory, setDepositHistory] = useState<DepositRecord[]>(() => {
@@ -179,9 +233,9 @@ function AviatorDeckApp() {
     1: { amount: number; autoCashout: number | null } | null;
   }>({ 0: null, 1: null });
 
-  const [muted, setMuted] = useState(false);
-  const [musicEnabled, setMusicEnabled] = useState(true);
-  const [sfxEnabled, setSfxEnabled] = useState(true);
+  const [muted, setMuted] = useState<boolean>(() => loadAppSettings().muted);
+  const [musicEnabled, setMusicEnabled] = useState<boolean>(() => loadAppSettings().musicEnabled);
+  const [sfxEnabled, setSfxEnabled] = useState<boolean>(() => loadAppSettings().soundEnabled);
   const [menuOpen, setMenuOpen] = useState(false);
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const [toastError, setToastError] = useState<string | null>(null);
@@ -329,7 +383,12 @@ function AviatorDeckApp() {
   const hasConnectedOnceRef = useRef<boolean>(false);
 
   const applyWalletUpdate = useCallback(
-    (incoming: unknown, source: WalletUpdateSource = 'sync', targetSessionId?: string) => {
+    (
+      incoming: unknown,
+      source: WalletUpdateSource = 'sync',
+      targetSessionId?: string,
+      skipLocalSnapshot = false
+    ) => {
       const activeKey = activeAccountKeyRef.current;
       const isSameAccount = !targetSessionId || targetSessionId === activeKey;
       const result = resolveLockedWalletUpdate({
@@ -341,8 +400,9 @@ function AviatorDeckApp() {
       if (!isSameAccount) return result;
       walletRef.current = result.next;
       setWallet(result.next);
-      if (source !== 'logout') {
+      if (source !== 'logout' && !skipLocalSnapshot) {
         writeCachedWallet(activeKey, result.next);
+        saveBalanceSnapshot(activeKey, result.next.balance);
       }
       return result;
     },
@@ -402,17 +462,72 @@ function AviatorDeckApp() {
     }
 
     firestoreLoadedUidRef.current = null;
+    logoutLocalAuth();
     await signOutAccount();
     setAccountSection(null);
     setMenuOpen(false);
+    setQueuedBets({ 0: null, 1: null });
     setPaymentMethods([]);
     setWithdrawals([]);
-    setMyBets([]);
+    setMyBets(
+      loadBetHistory(guestSessionId).map((rec) => fromLocalBetRecord(rec, guestSessionId))
+    );
     const detachedWallet = readCachedWallet(guestSessionId) ?? DEFAULT_WALLET;
     walletRef.current = detachedWallet;
     setWallet(detachedWallet);
     setBootPhase((prev) => transitionBootPhase(prev, 'SIGNED_OUT'));
-  }, [guestSessionId]);
+  }, [guestSessionId, logoutLocalAuth]);
+
+  // Apply persisted audio preferences on initial load
+  useEffect(() => {
+    soundFx.setMuted(muted);
+    soundFx.setMusicEnabled(musicEnabled);
+    soundFx.setSfxEnabled(sfxEnabled);
+    // Run once on mount to sync sound engine with aviator_settings_v1
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Cross-tab synchronization for JWT logout, balance, bet history, and UI settings
+  useEffect(() => {
+    const handleStorage = (event: StorageEvent) => {
+      const currentKey = activeAccountKeyRef.current;
+      if (event.key === STORAGE_KEYS.AUTH_TOKEN && event.newValue === null) {
+        setQueuedBets({ 0: null, 1: null });
+        if (firebaseUserRef.current) {
+          setBootPhase((prev) => transitionBootPhase(prev, 'SIGNED_OUT'));
+        }
+        return;
+      }
+      if (event.key === getUserBalanceKey(currentKey)) {
+        const snap = loadBalanceSnapshot(currentKey, undefined, 0);
+        applyWalletUpdate(
+          { ...walletRef.current, balance: snap.balance },
+          'sync',
+          currentKey,
+          true
+        );
+        return;
+      }
+      if (event.key === getUserHistoryKey(currentKey)) {
+        const restored = loadBetHistory(currentKey).map((rec) =>
+          fromLocalBetRecord(rec, currentKey)
+        );
+        setMyBets(restored);
+        return;
+      }
+      if (event.key === STORAGE_KEYS.SETTINGS) {
+        const nextSettings = loadAppSettings();
+        setMuted(nextSettings.muted);
+        setMusicEnabled(nextSettings.musicEnabled);
+        setSfxEnabled(nextSettings.soundEnabled);
+        soundFx.setMuted(nextSettings.muted);
+        soundFx.setMusicEnabled(nextSettings.musicEnabled);
+        soundFx.setSfxEnabled(nextSettings.soundEnabled);
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, [applyWalletUpdate]);
 
   useEffect(() => {
     activeAccountKeyRef.current = activeAccountKey;
@@ -689,10 +804,26 @@ function AviatorDeckApp() {
       setAuthReady(true);
       if (user) {
         activeAccountKeyRef.current = user.uid;
-        // Immediately hydrate the last locked wallet snapshot before network sync returns
+        syncExternalIdentity({
+          id: user.uid,
+          username: user.email || user.uid,
+          displayName: user.displayName || user.email?.split('@')[0] || 'Pilot',
+        });
+        // Immediately hydrate the last locked wallet snapshot & bounded bet history before network sync
         const cachedUserWallet = readCachedWallet(user.uid);
         if (cachedUserWallet) {
           applyWalletUpdate(cachedUserWallet, 'cache', user.uid);
+        } else {
+          const snap = loadBalanceSnapshot(user.uid, undefined, 0);
+          if (snap.balance > 0) {
+            applyWalletUpdate({ ...DEFAULT_WALLET, balance: snap.balance }, 'cache', user.uid);
+          }
+        }
+        const savedHistory = loadBetHistory(user.uid).map((rec) =>
+          fromLocalBetRecord(rec, user.uid)
+        );
+        if (savedHistory.length > 0) {
+          setMyBets(savedHistory);
         }
         // Keep active persisted session logged in when reloading or navigating back
         setBootPhase((prev) =>
@@ -729,7 +860,9 @@ function AviatorDeckApp() {
           }
           setWithdrawals(bundle.withdrawals);
           if (bundle.bets.length > 0) {
-            setMyBets(bundle.bets);
+            const capped = bundle.bets.slice(0, MAX_BET_HISTORY_ENTRIES);
+            setMyBets(capped);
+            saveBetHistory(user.uid, capped.map(toLocalBetRecord));
           }
           if (bundle.depositRequests.length > 0) {
             setDepositRequests(bundle.depositRequests);
@@ -759,6 +892,7 @@ function AviatorDeckApp() {
       }
     });
     return unsub;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [guestSessionId, refreshServerCashier, sendSessionIdentify, applyWalletUpdate]);
 
   useEffect(() => {
@@ -1111,7 +1245,9 @@ function AviatorDeckApp() {
               setMyBets((prev) => {
                 const seen = new Set(prev.map((p) => p.id));
                 const nextAdd = settled.filter((s) => !seen.has(s.id));
-                return [...nextAdd, ...prev].slice(0, 40);
+                const merged = [...nextAdd, ...prev].slice(0, MAX_BET_HISTORY_ENTRIES);
+                saveBetHistory(activeAccountKeyRef.current, merged.map(toLocalBetRecord));
+                return merged;
               });
               const user = firebaseUserRef.current;
               if (user) {
@@ -1157,9 +1293,12 @@ function AviatorDeckApp() {
                 serverSeedHash: currentSeedHashRef.current,
                 createdAt: msg.bet.createdAt,
               };
-              setMyBets((prev) =>
-                prev.some((p) => p.id === wonRec.id) ? prev : [wonRec, ...prev].slice(0, 40)
-              );
+              setMyBets((prev) => {
+                if (prev.some((p) => p.id === wonRec.id)) return prev;
+                const merged = [wonRec, ...prev].slice(0, MAX_BET_HISTORY_ENTRIES);
+                saveBetHistory(activeAccountKeyRef.current, merged.map(toLocalBetRecord));
+                return merged;
+              });
               const user = firebaseUserRef.current;
               if (user) {
                 void saveBetRecordToFirestore(user.uid, wonRec);
@@ -1679,6 +1818,7 @@ function AviatorDeckApp() {
     const next = !muted;
     setMuted(next);
     soundFx.setMuted(next);
+    saveAppSettings({ muted: next });
     if (!next) {
       soundFx.unlock();
     }
@@ -1688,12 +1828,14 @@ function AviatorDeckApp() {
     const next = !musicEnabled;
     setMusicEnabled(next);
     soundFx.setMusicEnabled(next);
+    saveAppSettings({ musicEnabled: next });
   };
 
   const handleToggleSfx = () => {
     const next = !sfxEnabled;
     setSfxEnabled(next);
     soundFx.setSfxEnabled(next);
+    saveAppSettings({ soundEnabled: next });
   };
 
   if (landingRoute.open) {
@@ -2006,6 +2148,19 @@ function AviatorDeckApp() {
       />
 
       <WalletToastStack toasts={walletToasts} onDismiss={dismissWalletToast} />
+      <PaymentCallbackBanner
+        sessionKey={activeAccountKey}
+        onPaymentVerified={(payload) => {
+          if (payload.wallet) {
+            applyWalletUpdate(payload.wallet, 'mutation');
+          }
+          pushWalletToast({
+            tone: 'success',
+            title: 'Payment Verified',
+            message: `₹${(payload.amountPaise / 100).toLocaleString('en-IN')} confirmed (${payload.paymentId}).`,
+          });
+        }}
+      />
       <OfflineIndicator />
 
       <ProvablyFairModal

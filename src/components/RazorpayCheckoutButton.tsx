@@ -1,7 +1,13 @@
-import { AlertCircle, CheckCircle2, CreditCard, Loader2, ShieldCheck } from 'lucide-react';
-import React, { useState } from 'react';
-import type { WalletSummary } from '../shared/types';
-import { authFetch } from '../lib/authApi';
+import {
+  AlertCircle,
+  CheckCircle2,
+  CreditCard,
+  Loader2,
+  RefreshCw,
+  ShieldCheck,
+} from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { usePaymentFlow, type VerifiedPaymentResult } from '../hooks/usePaymentFlow';
 import {
   RazorpayUpiCheckoutSheet,
   type RazorpaySheetOrder,
@@ -76,13 +82,7 @@ declare global {
   }
 }
 
-export interface RazorpayVerifiedPayload {
-  orderId: string;
-  paymentId: string;
-  amountPaise: number;
-  currency: string;
-  wallet?: WalletSummary;
-}
+export type RazorpayVerifiedPayload = VerifiedPaymentResult;
 
 interface RazorpayCheckoutButtonProps {
   amountInr: number;
@@ -134,14 +134,18 @@ export const RazorpayCheckoutButton: React.FC<RazorpayCheckoutButtonProps> = ({
   disabled = false,
   onPaymentVerified,
 }) => {
-  const [busy, setBusy] = useState(false);
   const [launchingGateway, setLaunchingGateway] = useState(false);
-  const [activeOrder, setActiveOrder] = useState<RazorpaySheetOrder | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<{
-    tone: 'error' | 'info' | 'success';
-    text: string;
-  } | null>(null);
+  const [validationError, setValidationError] = useState<string | null>(null);
+
+  const flow = usePaymentFlow({
+    sessionKey,
+    onPaymentVerified: (payload) => {
+      setSheetOpen(false);
+      setLaunchingGateway(false);
+      onPaymentVerified?.(payload);
+    },
+  });
 
   const amountPaise = Math.round((Number.isFinite(amountInr) ? amountInr : 0) * 100);
   const isAmountValid =
@@ -150,96 +154,51 @@ export const RazorpayCheckoutButton: React.FC<RazorpayCheckoutButtonProps> = ({
     amountInr <= 25000 &&
     amountPaise >= 100;
 
-  const handleCheckout = async () => {
-    setStatusMessage(null);
+  const activeOrder = useMemo<RazorpaySheetOrder | null>(() => {
+    if (!flow.draft?.orderId || !flow.draft.keyId) return null;
+    return {
+      orderId: flow.draft.orderId,
+      amountPaise: flow.draft.amountPaise,
+      currency: flow.draft.currency,
+      keyId: flow.draft.keyId,
+      receipt: flow.draft.receipt,
+      mode: flow.draft.mode,
+    };
+  }, [flow.draft]);
 
+  const handleCheckout = async () => {
+    setValidationError(null);
     if (!isAmountValid) {
-      setStatusMessage({
-        tone: 'error',
-        text: `Enter a valid amount between ₹${minAmountInr.toLocaleString('en-IN')} and ₹25,000.`,
-      });
+      setValidationError(
+        `Enter a valid amount between ₹${minAmountInr.toLocaleString('en-IN')} and ₹25,000.`
+      );
       return;
     }
 
-    setBusy(true);
-    try {
-      const createRes = await authFetch('/api/create-order', {
-        method: 'POST',
-        sessionKey,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          amount: amountPaise,
-          currency: 'INR',
-          receipt,
-        }),
-      });
-
-      const orderData = await createRes.json().catch(() => ({}));
-      if (!createRes.ok || !orderData?.order_id) {
-        setStatusMessage({
-          tone: 'error',
-          text:
-            typeof orderData?.error === 'string'
-              ? orderData.error
-              : 'Could not create payment order. Please try again.',
-        });
-        setBusy(false);
-        return;
-      }
-
-      const envKeyId =
-        typeof import.meta.env.VITE_RAZORPAY_KEY_ID === 'string'
-          ? import.meta.env.VITE_RAZORPAY_KEY_ID.trim()
-          : '';
-      const checkoutKey =
-        (typeof orderData.key_id === 'string' && orderData.key_id.trim()) || envKeyId;
-
-      if (!checkoutKey) {
-        setStatusMessage({
-          tone: 'error',
-          text: 'Razorpay Key ID is not configured on the server yet.',
-        });
-        setBusy(false);
-        return;
-      }
-
-      setActiveOrder({
-        orderId: String(orderData.order_id),
-        amountPaise: Number(orderData.amount),
-        currency: String(orderData.currency || 'INR'),
-        keyId: checkoutKey,
-        receipt,
-        mode:
-          orderData.mode === 'live' || checkoutKey.startsWith('rzp_live_') ? 'live' : 'test',
-      });
+    const order = await flow.createOrder({
+      amountPaise,
+      currency: 'INR',
+      receipt,
+    });
+    if (order) {
       setSheetOpen(true);
-      setBusy(false);
-    } catch {
-      setStatusMessage({
-        tone: 'error',
-        text: 'Unable to start Razorpay Checkout. Please try again.',
-      });
-      setBusy(false);
     }
   };
 
   const handleLaunchRazorpay = async (preferredTab: 'upi' | 'other') => {
     if (!activeOrder) return;
     setLaunchingGateway(true);
+    flow.markAwaitingPayment();
     try {
       const sdkLoaded = await ensureRazorpayScript();
       if (!sdkLoaded || !window.Razorpay) {
-        setStatusMessage({
-          tone: 'error',
-          text: 'Unable to load Razorpay Checkout. Check your internet connection and try again.',
-        });
+        flow.markFailed(
+          'Unable to load Razorpay Checkout. Check your internet connection and try again.'
+        );
         setLaunchingGateway(false);
         setSheetOpen(false);
         return;
       }
-
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (sessionKey) headers['x-session-id'] = sessionKey;
 
       const orderSnapshot = activeOrder;
       const rzp = new window.Razorpay({
@@ -281,63 +240,23 @@ export const RazorpayCheckoutButton: React.FC<RazorpayCheckoutButtonProps> = ({
         modal: {
           ondismiss: () => {
             setLaunchingGateway(false);
-            setStatusMessage({
-              tone: 'info',
-              text: 'Payment cancelled. No amount was charged.',
-            });
+            flow.markCancelled('Checkout closed. Checking status with server…');
           },
         },
         handler: async (response: RazorpaySuccessResponse) => {
           setSheetOpen(false);
-          try {
-            const verifyRes = await authFetch('/api/verify-payment', {
-              method: 'POST',
-              sessionKey,
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                razorpay_order_id: response.razorpay_order_id,
-                razorpay_payment_id: response.razorpay_payment_id,
-                razorpay_signature: response.razorpay_signature,
-              }),
-            });
-            const verifyData = await verifyRes.json().catch(() => ({}));
-            if (!verifyRes.ok || !verifyData?.verified) {
-              setStatusMessage({
-                tone: 'error',
-                text:
-                  typeof verifyData?.error === 'string'
-                    ? verifyData.error
-                    : 'Payment signature verification failed. Do not retry until checked.',
-              });
-              setBusy(false);
-              return;
-            }
-
-            setStatusMessage({
-              tone: 'success',
-              text: `Payment verified (${response.razorpay_payment_id}). Wallet credited.`,
-            });
-            onPaymentVerified?.({
-              orderId: response.razorpay_order_id,
-              paymentId: response.razorpay_payment_id,
-              amountPaise: orderSnapshot.amountPaise,
-              currency: orderSnapshot.currency || 'INR',
-              wallet: verifyData.wallet,
-            });
-          } catch {
-            setStatusMessage({
-              tone: 'error',
-              text: 'Network error while verifying payment. Please contact support with your payment ID.',
-            });
-          } finally {
-            setLaunchingGateway(false);
-          }
+          setLaunchingGateway(false);
+          await flow.verifySignedPayment({
+            orderId: response.razorpay_order_id,
+            paymentId: response.razorpay_payment_id,
+            signature: response.razorpay_signature,
+          });
         },
       });
 
       rzp.on('payment.failed', (failure) => {
         const desc = failure?.error?.description || 'Payment failed. Please try another method.';
-        setStatusMessage({ tone: 'error', text: desc });
+        flow.markFailed(desc);
         setLaunchingGateway(false);
         setSheetOpen(false);
       });
@@ -345,28 +264,50 @@ export const RazorpayCheckoutButton: React.FC<RazorpayCheckoutButtonProps> = ({
       rzp.open();
       setLaunchingGateway(false);
     } catch {
-      setStatusMessage({
-        tone: 'error',
-        text: 'Unable to open Razorpay Checkout. Please try again.',
-      });
+      flow.markFailed('Unable to open Razorpay Checkout. Please try again.');
       setLaunchingGateway(false);
       setSheetOpen(false);
     }
   };
 
+  const displayMessage =
+    validationError ||
+    flow.statusText ||
+    (flow.state === 'verifying'
+      ? 'Verifying payment with server…'
+      : flow.state === 'pending'
+        ? 'Waiting for gateway confirmation…'
+        : null);
+
+  const tone: 'error' | 'success' | 'info' =
+    validationError || flow.state === 'failed'
+      ? 'error'
+      : flow.state === 'succeeded'
+        ? 'success'
+        : 'info';
+
+  const canManualCheck =
+    Boolean(flow.draft?.orderId) &&
+    (flow.state === 'awaiting_payment' || flow.state === 'pending' || flow.state === 'verifying');
+
   return (
-    <div className="space-y-2.5">
+    <div className="space-y-2.5" data-payment-state={flow.state}>
       <button
         type="button"
         data-testid="razorpay-pay-btn"
-        disabled={disabled || busy || !isAmountValid}
-        onClick={handleCheckout}
-        className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-[#E51937] to-[#B8102A] hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.99] text-white font-display font-extrabold text-sm shadow-lg shadow-[#E51937]/30 transition-all flex items-center justify-center gap-2"
+        disabled={disabled || flow.isBusy || !isAmountValid}
+        onClick={() => void handleCheckout()}
+        className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-[#E51937] to-[#B8102A] hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.99] text-white font-display font-extrabold text-sm shadow-lg shadow-[#E51937]/30 transition-all flex items-center justify-center gap-2 cursor-pointer"
       >
-        {busy ? (
+        {flow.state === 'creating_order' ? (
           <>
             <Loader2 className="w-4 h-4 animate-spin" />
-            <span>Opening Razorpay…</span>
+            <span>Creating Order…</span>
+          </>
+        ) : flow.state === 'verifying' ? (
+          <>
+            <Loader2 className="w-4 h-4 animate-spin" />
+            <span>Verifying Payment…</span>
           </>
         ) : (
           <>
@@ -383,43 +324,63 @@ export const RazorpayCheckoutButton: React.FC<RazorpayCheckoutButtonProps> = ({
 
       <div className="flex items-center justify-center gap-1.5 text-[10px] text-zinc-400">
         <ShieldCheck className="w-3.5 h-3.5 text-[#F5C542] shrink-0" />
-        <span>UPI, Cards, Netbanking &amp; Wallets · HMAC-SHA256 Verified</span>
+        <span>Idempotent · Server-Verified · Zero Page Reload</span>
       </div>
 
-      {statusMessage && (
+      {displayMessage && (
         <div
-          role={statusMessage.tone === 'error' ? 'alert' : 'status'}
+          role={tone === 'error' ? 'alert' : 'status'}
           data-testid="razorpay-status-msg"
-          className={`rounded-xl px-3.5 py-2.5 text-xs font-semibold flex items-start gap-2 border ${
-            statusMessage.tone === 'error'
+          className={`rounded-xl px-3.5 py-2.5 text-xs font-semibold flex flex-col gap-2 border ${
+            tone === 'error'
               ? 'bg-[#E51937]/15 border-[#E51937]/45 text-[#FF99A8]'
-              : statusMessage.tone === 'success'
+              : tone === 'success'
                 ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300'
                 : 'bg-white/5 border-white/15 text-zinc-200'
           }`}
         >
-          {statusMessage.tone === 'success' ? (
-            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
-          ) : (
-            <AlertCircle
-              className={`w-4 h-4 shrink-0 mt-0.5 ${
-                statusMessage.tone === 'error' ? 'text-[#FF4D67]' : 'text-zinc-300'
-              }`}
-            />
+          <div className="flex items-start gap-2">
+            {tone === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
+            ) : flow.state === 'verifying' || flow.isChecking ? (
+              <Loader2 className="w-4 h-4 shrink-0 mt-0.5 text-[#F5C542] animate-spin" />
+            ) : (
+              <AlertCircle
+                className={`w-4 h-4 shrink-0 mt-0.5 ${
+                  tone === 'error' ? 'text-[#FF4D67]' : 'text-zinc-300'
+                }`}
+              />
+            )}
+            <span className="break-words">{displayMessage}</span>
+          </div>
+
+          {canManualCheck && (
+            <button
+              type="button"
+              data-testid="razorpay-check-status-btn"
+              disabled={flow.isChecking}
+              onClick={() => void flow.checkStatusNow()}
+              className="self-start inline-flex items-center gap-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 px-2.5 py-1 text-[11px] font-bold text-white disabled:opacity-50 transition-colors cursor-pointer"
+            >
+              <RefreshCw className={`w-3 h-3 ${flow.isChecking ? 'animate-spin' : ''}`} />
+              <span>{flow.isChecking ? 'Checking…' : 'Check Status'}</span>
+            </button>
           )}
-          <span className="break-words">{statusMessage.text}</span>
         </div>
       )}
+
       <RazorpayUpiCheckoutSheet
         open={sheetOpen}
         order={activeOrder}
-        serverStatus="working"
+        serverStatus={flow.state === 'verifying' ? 'checking' : flow.state === 'failed' ? 'error' : 'working'}
+        serverStatusText={flow.statusText || undefined}
         userName={userName}
         userEmail={userEmail}
         launchingGateway={launchingGateway}
         onClose={() => {
           setSheetOpen(false);
           setLaunchingGateway(false);
+          flow.markCancelled('Checkout closed. Checking payment status…');
         }}
         onLaunchRazorpay={handleLaunchRazorpay}
       />
