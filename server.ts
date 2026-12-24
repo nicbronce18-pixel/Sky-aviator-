@@ -664,7 +664,8 @@ function mergeGuestWalletIntoAccount(targetAcc: SessionAccount, rawGuestSessionI
 async function syncAccountFromFirestoreByUid(
   acc: SessionAccount,
   idToken: string,
-  decoded: VerifiedFirebaseToken
+  decoded: VerifiedFirebaseToken,
+  syncMeta?: { reachedDb: boolean; status?: number }
 ): Promise<boolean> {
   if (decoded.uid !== acc.key) {
     return false;
@@ -680,7 +681,16 @@ async function syncAccountFromFirestoreByUid(
     const res = await fetch(url, {
       headers: { Authorization: `Bearer ${idToken}` },
     });
-    if (!res.ok) return false;
+    if (syncMeta) {
+      syncMeta.status = res.status;
+      syncMeta.reachedDb = res.ok || res.status === 404;
+    }
+    if (!res.ok) {
+      if (res.status !== 404) {
+        console.warn(`[wallet-sync] Firestore read returned HTTP ${res.status} for uid ${decoded.uid}`);
+      }
+      return false;
+    }
     const docJson = await res.json();
     const dbWallet = parseFirestoreUserWalletDoc(docJson);
     if (!dbWallet) return false;
@@ -694,7 +704,11 @@ async function syncAccountFromFirestoreByUid(
     }
     persistWalletLedger();
     return false;
-  } catch {
+  } catch (err) {
+    console.warn(
+      `[wallet-sync] Firestore read failed for uid ${decoded.uid}:`,
+      err instanceof Error ? err.message : err
+    );
     return false;
   }
 }
@@ -4755,118 +4769,192 @@ async function createAppServer() {
         const activeAcc = getOrCreateAccount(client.accountKey);
 
         if (msg.type === 'bet:place') {
-          if (typeof msg.roundId === 'string' && msg.roundId.trim() && msg.roundId.trim() !== currentRound.roundId) {
-            ws.send(
-              JSON.stringify({
-                type: 'error',
+          void (async () => {
+            const sendWsError = (payload: {
+              code: string;
+              message: string;
+              accountKey?: string;
+              serverBalance?: number;
+              betAmount?: number;
+              authoritative?: boolean;
+              wallet?: WalletSummary;
+            }) => {
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'error', ...payload }));
+              }
+            };
+
+            const rawToken = typeof msg.idToken === 'string' ? msg.idToken.trim() : '';
+            const rawGuestId =
+              typeof msg.guestSessionId === 'string'
+                ? msg.guestSessionId.replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 128)
+                : '';
+            const requestedRoundId = typeof msg.roundId === 'string' ? msg.roundId.trim() : '';
+            const panelIndex = msg.panelIndex === 1 ? 1 : 0;
+            const amount = Math.round(Number(msg.amount) * 100) / 100;
+            const rawAuto = msg.autoCashout === null || msg.autoCashout === undefined ? null : Number(msg.autoCashout);
+            const autoCashout =
+              rawAuto !== null && Number.isFinite(rawAuto) && rawAuto >= 1.01 && rawAuto <= 10000
+                ? Math.round(rawAuto * 100) / 100
+                : null;
+
+            // Verify optional Firebase ID token if socket is not yet bound to that UID or funds look short.
+            let authCtx: { token: string; decoded: VerifiedFirebaseToken } | null = null;
+            let currentAcc = getOrCreateAccount(client.accountKey);
+            const requestedAccountKey =
+              typeof msg.accountKey === 'string'
+                ? msg.accountKey.replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 128)
+                : '';
+            const needsAuthBinding =
+              Boolean(rawToken) &&
+              ((requestedAccountKey && client.accountKey !== requestedAccountKey) ||
+                !Number.isFinite(amount) ||
+                currentAcc.wallet.balance < amount);
+
+            let syncedFromDb = false;
+            const syncMeta = { reachedDb: false, status: undefined as number | undefined };
+
+            if (needsAuthBinding) {
+              authCtx = await tryVerifyBearerToken(`Bearer ${rawToken}`);
+              if (authCtx) {
+                const previousKey = client.accountKey;
+                client.accountKey = authCtx.decoded.uid;
+                const displayNameHint =
+                  typeof msg.playerName === 'string' && msg.playerName.trim()
+                    ? msg.playerName.trim().slice(0, 40)
+                    : 'Pilot';
+                currentAcc = getOrCreateAccount(client.accountKey, displayNameHint);
+                let accountChanged = previousKey !== client.accountKey;
+                if (previousKey && previousKey !== client.accountKey) {
+                  if (mergeGuestWalletIntoAccount(currentAcc, previousKey)) {
+                    accountChanged = true;
+                  }
+                }
+                if (rawGuestId && rawGuestId !== client.accountKey) {
+                  if (mergeGuestWalletIntoAccount(currentAcc, rawGuestId)) {
+                    accountChanged = true;
+                  }
+                }
+                if (currentAcc.wallet.balance < amount) {
+                  syncedFromDb = await syncAccountFromFirestoreByUid(
+                    currentAcc,
+                    authCtx.token,
+                    authCtx.decoded,
+                    syncMeta
+                  );
+                }
+                if ((accountChanged || syncedFromDb) && ws.readyState === WebSocket.OPEN) {
+                  ws.send(
+                    JSON.stringify({
+                      type: 'wallet:update',
+                      wallet: currentAcc.wallet,
+                      sessionId: currentAcc.key,
+                      source: 'identify',
+                    })
+                  );
+                }
+              }
+            }
+
+            // Re-read authoritative state synchronously after any async verification/sync.
+            const betAcc = getOrCreateAccount(client.accountKey);
+            const playerName =
+              typeof msg.playerName === 'string' && msg.playerName.trim()
+                ? msg.playerName.trim().slice(0, 28)
+                : betAcc.displayName;
+
+            if (requestedRoundId && requestedRoundId !== currentRound.roundId) {
+              sendWsError({
                 code: 'STALE_ROUND',
                 message: 'Round expired. Synced to the latest active flight.',
-              })
-            );
-            return;
-          }
-          if (currentRound.phase !== 'betting') {
-            ws.send(
-              JSON.stringify({
-                type: 'error',
+              });
+              return;
+            }
+            if (currentRound.phase !== 'betting') {
+              sendWsError({
                 code: 'BET_WINDOW_CLOSED',
                 message: 'Flight already departed. Wait for the next boarding window.',
-              })
-            );
-            return;
-          }
-          const panelIndex = msg.panelIndex === 1 ? 1 : 0;
-          const amount = Math.round(Number(msg.amount) * 100) / 100;
-          const rawAuto = msg.autoCashout === null || msg.autoCashout === undefined ? null : Number(msg.autoCashout);
-          const autoCashout =
-            rawAuto !== null && Number.isFinite(rawAuto) && rawAuto >= 1.01 && rawAuto <= 10000
-              ? Math.round(rawAuto * 100) / 100
-              : null;
-          const playerName =
-            typeof msg.playerName === 'string' && msg.playerName.trim()
-              ? msg.playerName.trim().slice(0, 28)
-              : activeAcc.displayName;
+              });
+              return;
+            }
 
-          if (gameConfig.maintenanceMode) {
-            ws.send(
-              JSON.stringify({
-                type: 'error',
+            if (gameConfig.maintenanceMode) {
+              sendWsError({
                 code: 'MAINTENANCE_MODE',
                 message: 'Betting is temporarily paused for maintenance.',
-              })
-            );
-            return;
-          }
+              });
+              return;
+            }
 
-          if (!Number.isFinite(amount) || amount < gameConfig.minBet || amount > gameConfig.maxBet) {
-            ws.send(
-              JSON.stringify({
-                type: 'error',
+            if (!Number.isFinite(amount) || amount < gameConfig.minBet || amount > gameConfig.maxBet) {
+              sendWsError({
                 code: 'INVALID_STAKE',
                 message: `Bet stake must be between ₹${gameConfig.minBet.toFixed(2)} and ₹${gameConfig.maxBet.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`,
-              })
-            );
-            return;
-          }
+              });
+              return;
+            }
 
-          const existingForPanel = Array.from(roundBets.values()).find(
-            (b) => b.sessionId === client.accountKey && b.panelIndex === panelIndex && b.roundId === currentRound.roundId
-          );
-          if (existingForPanel) {
-            ws.send(
-              JSON.stringify({
-                type: 'error',
+            const existingForPanel = Array.from(roundBets.values()).find(
+              (b) => b.sessionId === client.accountKey && b.panelIndex === panelIndex && b.roundId === currentRound.roundId
+            );
+            if (existingForPanel) {
+              sendWsError({
                 code: 'DUPLICATE_PANEL_BET',
                 message: 'A bet is already active on this slot for the current flight.',
-              })
-            );
-            return;
-          }
+              });
+              return;
+            }
 
-          if (activeAcc.wallet.balance < amount) {
-            ws.send(
-              JSON.stringify({
-                type: 'error',
+            if (betAcc.wallet.balance < amount) {
+              const authoritative = Boolean(authCtx && syncMeta.reachedDb);
+              sendWsError({
                 code: 'INSUFFICIENT_FUNDS',
-                message: 'Insufficient available balance. Deposit funds in the Cashier.',
-              })
-            );
-            return;
-          }
+                message: authoritative
+                  ? `Insufficient server balance (₹${betAcc.wallet.balance.toFixed(2)} available, ₹${amount.toFixed(2)} requested). Deposit funds in the Cashier.`
+                  : 'Insufficient available balance. Deposit funds in the Cashier or wait for account sync.',
+                accountKey: betAcc.key,
+                serverBalance: betAcc.wallet.balance,
+                betAmount: amount,
+                authoritative,
+                wallet: betAcc.wallet,
+              });
+              return;
+            }
 
-          const balanceBefore = activeAcc.wallet.balance;
-          activeAcc.wallet.balance = Math.round((activeAcc.wallet.balance - amount) * 100) / 100;
-          recordWalletTransaction({
-            acc: activeAcc,
-            kind: 'bet_placed',
-            amount: -amount,
-            balanceBefore,
-            balanceAfter: activeAcc.wallet.balance,
-            referenceId: currentRound.roundId,
-            note: `Bet placed on slot ${panelIndex + 1}`,
-            actor: 'user',
-          });
+            const balanceBefore = betAcc.wallet.balance;
+            betAcc.wallet.balance = Math.round((betAcc.wallet.balance - amount) * 100) / 100;
+            recordWalletTransaction({
+              acc: betAcc,
+              kind: 'bet_placed',
+              amount: -amount,
+              balanceBefore,
+              balanceAfter: betAcc.wallet.balance,
+              referenceId: currentRound.roundId,
+              note: `Bet placed on slot ${panelIndex + 1}`,
+              actor: 'user',
+            });
 
-          const bet: LiveBetEntry = {
-            betId: `bet_${crypto.randomBytes(6).toString('hex')}`,
-            sessionId: client.accountKey,
-            playerName,
-            roundId: currentRound.roundId,
-            panelIndex,
-            amount,
-            autoCashout,
-            status: 'active',
-            cashoutMultiplier: null,
-            payout: null,
-            createdAt: Date.now(),
-            avatarId: 0,
-            isBot: false,
-          };
+            const bet: LiveBetEntry = {
+              betId: `bet_${crypto.randomBytes(6).toString('hex')}`,
+              sessionId: client.accountKey,
+              playerName,
+              roundId: currentRound.roundId,
+              panelIndex,
+              amount,
+              autoCashout,
+              status: 'active',
+              cashoutMultiplier: null,
+              payout: null,
+              createdAt: Date.now(),
+              avatarId: 0,
+              isBot: false,
+            };
 
-          roundBets.set(bet.betId, bet);
-          lobbyStats.totalBetsCount += 1;
-          sendToAccount(client.accountKey, { type: 'wallet:update', wallet: activeAcc.wallet });
-          broadcast({ type: 'bet:placed', bet, stats: { ...lobbyStats } });
+            roundBets.set(bet.betId, bet);
+            lobbyStats.totalBetsCount += 1;
+            sendToAccount(client.accountKey, { type: 'wallet:update', wallet: betAcc.wallet });
+            broadcast({ type: 'bet:placed', bet, stats: { ...lobbyStats } });
+          })();
           return;
         }
 

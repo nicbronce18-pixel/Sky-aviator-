@@ -5,6 +5,7 @@ import {
   List,
   LogOut,
   Music,
+  Share2,
   ShieldCheck,
   UserPlus,
   Volume2,
@@ -39,6 +40,9 @@ interface AccountMenuDrawerProps {
   onToggleMusic: () => void;
   onToggleSfx: () => void;
   onOpenFair: () => void;
+  onShare?: () => void;
+  isAdmin?: boolean;
+  onOpenAdmin?: () => void;
 }
 
 export function AccountMenuDrawer({
@@ -55,6 +59,9 @@ export function AccountMenuDrawer({
   onToggleMusic,
   onToggleSfx,
   onOpenFair,
+  onShare,
+  isAdmin = false,
+  onOpenAdmin,
 }: AccountMenuDrawerProps) {
   useEffect(() => {
     if (!open) return;
@@ -105,6 +112,26 @@ export function AccountMenuDrawer({
       icon: UserPlus,
       onClick: () => onSelectSection('referrals'),
     },
+    ...(onShare
+      ? [
+          {
+            key: 'share',
+            label: 'Share App',
+            icon: Share2,
+            onClick: onShare,
+          },
+        ]
+      : []),
+    ...(isAdmin && onOpenAdmin
+      ? [
+          {
+            key: 'admin',
+            label: 'Admin Panel',
+            icon: ShieldCheck,
+            onClick: onOpenAdmin,
+          },
+        ]
+      : []),
     {
       key: 'withdraw',
       label: 'Withdraw',

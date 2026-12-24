@@ -287,6 +287,11 @@ export type ServerWsMessage =
       type: 'error';
       code: string;
       message: string;
+      accountKey?: string;
+      serverBalance?: number;
+      betAmount?: number;
+      authoritative?: boolean;
+      wallet?: WalletSummary;
     };
 
 export type WalletTransactionKind =

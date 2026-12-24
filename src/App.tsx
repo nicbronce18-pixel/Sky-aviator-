@@ -3,11 +3,13 @@ import { HelpCircle, History, Menu, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AccountInfoModal } from './components/AccountInfoModal';
 import { AccountMenuDrawer, type AccountSection } from './components/AccountMenuDrawer';
+import { AdminPanelModal } from './components/AdminPanelModal';
 import { AviatorAuthScreen } from './components/AviatorAuthScreen';
 import { AviatorCanvas } from './components/AviatorCanvas';
 import { AviatorLoadingPage } from './components/AviatorLoadingPage';
 import { BettingPanel } from './components/BettingPanel';
 import { CashierModal, type DepositRecord } from './components/CashierModal';
+import { DirectShareModal } from './components/DirectShareModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LiveBetsFeed } from './components/LiveBetsFeed';
 import { OfflineIndicator } from './components/PWAControls';
@@ -75,6 +77,8 @@ import {
   writeCachedWallet,
   type WalletUpdateSource,
 } from './shared/balanceLock';
+import { formatBetErrorNotice } from './shared/betFailureLogic';
+import { isAdminRouteRequested } from './shared/adminPanelLogic';
 import {
   getInitialBootPhase,
   shouldAllowFirestoreBalanceWrite,
@@ -324,6 +328,16 @@ function AviatorDeckApp() {
       };
     }
   });
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareMode, setShareMode] = useState<'app' | 'invite'>('app');
+  const [adminOpen, setAdminOpen] = useState<boolean>(() => {
+    try {
+      return isAdminRouteRequested(window.location.pathname, window.location.search);
+    } catch {
+      return false;
+    }
+  });
+  const [isVerifiedAdmin, setIsVerifiedAdmin] = useState(false);
   const [bootPhase, setBootPhase] = useState<BootPhase>(() => {
     try {
       return getInitialBootPhase(window.location.search);
@@ -381,6 +395,8 @@ function AviatorDeckApp() {
   const clockSyncedRef = useRef<boolean>(false);
   const streamTokenRef = useRef<string>('');
   const hasConnectedOnceRef = useRef<boolean>(false);
+  const idTokenRef = useRef<string>('');
+  const [wsQueueEpoch, setWsQueueEpoch] = useState(0);
 
   const applyWalletUpdate = useCallback(
     (
@@ -462,6 +478,8 @@ function AviatorDeckApp() {
     }
 
     firestoreLoadedUidRef.current = null;
+    idTokenRef.current = '';
+    setIsVerifiedAdmin(false);
     logoutLocalAuth();
     await signOutAccount();
     setAccountSection(null);
@@ -603,9 +621,12 @@ function AviatorDeckApp() {
 
   const sendSessionIdentify = useCallback(
     async (user: User, pinHash = '') => {
+      const idToken = await user.getIdToken().catch(() => '');
+      if (idToken) {
+        idTokenRef.current = idToken;
+      }
       const ws = wsRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
-      const idToken = await user.getIdToken().catch(() => '');
       ws.send(
         JSON.stringify({
           type: 'session:identify',
@@ -804,6 +825,19 @@ function AviatorDeckApp() {
       setAuthReady(true);
       if (user) {
         activeAccountKeyRef.current = user.uid;
+        // Immediately bind the active WebSocket and cache a fresh JWT before waiting on Firestore docs.
+        void sendSessionIdentify(user, '');
+        void authFetch('/api/admin/me', { cache: 'no-store' })
+          .then((res) => {
+            if (firebaseUserRef.current?.uid === user.uid) {
+              setIsVerifiedAdmin(res.ok);
+            }
+          })
+          .catch(() => {
+            if (firebaseUserRef.current?.uid === user.uid) {
+              setIsVerifiedAdmin(false);
+            }
+          });
         syncExternalIdentity({
           id: user.uid,
           username: user.email || user.uid,
@@ -877,6 +911,7 @@ function AviatorDeckApp() {
         }
       } else {
         firestoreLoadedUidRef.current = null;
+        setIsVerifiedAdmin(false);
         explicitlySignedOutRef.current = false;
         try {
           window.sessionStorage.removeItem('aerovault_explicit_logout');
@@ -1071,6 +1106,9 @@ function AviatorDeckApp() {
         if (firebaseUserRef.current) {
           void sendSessionIdentify(firebaseUserRef.current, '');
         }
+        if (queuedBetsRef.current[0] || queuedBetsRef.current[1]) {
+          setWsQueueEpoch((n) => n + 1);
+        }
       };
 
       const applyIncomingRound = (incomingRound: PublicRoundState) => {
@@ -1126,6 +1164,8 @@ function AviatorDeckApp() {
             // Do not overwrite an authenticated user's wallet with a stale guest init frame
             if (!firebaseUserRef.current || msg.sessionId === firebaseUserRef.current.uid) {
               applyWalletUpdate(msg.wallet, 'identify', msg.sessionId);
+            } else {
+              void sendSessionIdentify(firebaseUserRef.current, '');
             }
             void refreshServerCashier(activeAccountKeyRef.current);
             void refreshMessages(activeAccountKeyRef.current);
@@ -1262,6 +1302,9 @@ function AviatorDeckApp() {
             );
             if (msg.stats) {
               setLobbyStats(msg.stats);
+            }
+            if (msg.bet.sessionId === activeAccountKeyRef.current) {
+              soundFx.playBetLock();
             }
           } else if (msg.type === 'bet:cancelled') {
             setLiveBets((prev) => prev.filter((b) => b.betId !== msg.betId));
@@ -1414,8 +1457,35 @@ function AviatorDeckApp() {
               // Ignore storage errors
             }
           } else if (msg.type === 'error') {
-            setToastError(msg.message);
-            setTimeout(() => setToastError(null), 4000);
+            const notice = formatBetErrorNotice({
+              code: msg.code,
+              message: msg.message,
+              displayedBalance: walletRef.current.balance,
+              serverBalance: msg.serverBalance,
+              betAmount: msg.betAmount,
+              serverAccountKey: msg.accountKey,
+              activeAccountKey: activeAccountKeyRef.current,
+              authoritative: msg.authoritative,
+              serverWallet: msg.wallet,
+            });
+            pushWalletToast({
+              tone: notice.tone,
+              title: notice.title,
+              message: notice.message,
+            });
+            if (
+              notice.shouldReconcileWallet &&
+              msg.wallet &&
+              msg.accountKey === activeAccountKeyRef.current
+            ) {
+              applyWalletUpdate(msg.wallet, 'mutation', msg.accountKey);
+            }
+            if (notice.shouldReidentify && firebaseUserRef.current) {
+              void sendSessionIdentify(firebaseUserRef.current, '');
+            }
+            if (notice.shouldResyncRound) {
+              void resyncCrashStateFromRest();
+            }
           }
         } catch {
           // Ignore malformed frames
@@ -1447,45 +1517,62 @@ function AviatorDeckApp() {
     };
   }, [refreshServerCashier, sendSessionIdentify, pushWalletToast, applyWalletUpdate]);
 
-  const sendWs = useCallback((payload: unknown) => {
+  const sendWs = useCallback((payload: unknown): boolean => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify(payload));
       gameBooster.reportWsState({
         bufferedBytes: wsRef.current.bufferedAmount,
         reconnecting: false,
       });
-    } else {
-      gameBooster.reportWsState({ reconnecting: true });
-      setToastError('Reconnecting to live flight server...');
+      return true;
     }
+    gameBooster.reportWsState({ reconnecting: true });
+    return false;
   }, []);
 
   const handlePlaceBet = useCallback(
     (panelIndex: 0 | 1, amount: number, autoCashout: number | null) => {
-      soundFx.playBetLock();
+      const user = firebaseUserRef.current;
       const playerName =
-        firebaseUser?.displayName || firebaseUser?.email?.split('@')[0] || 'Pilot Guest';
-      sendWs({
+        user?.displayName || user?.email?.split('@')[0] || 'Pilot Guest';
+      const sent = sendWs({
         type: 'bet:place',
         roundId: currentRoundStateRef.current.roundId,
         panelIndex,
         amount,
         autoCashout,
         playerName,
+        accountKey: activeAccountKeyRef.current,
+        guestSessionId,
+        idToken: idTokenRef.current || undefined,
       });
+      if (!sent) {
+        setQueuedBets((prev) => ({
+          ...prev,
+          [panelIndex]: { amount, autoCashout },
+        }));
+        pushWalletToast({
+          tone: 'pending',
+          title: 'Reconnecting',
+          message: `Connection interrupted — ₹${amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} bet queued for auto-send.`,
+        });
+      } else if (user && !idTokenRef.current) {
+        void sendSessionIdentify(user, '');
+      }
     },
-    [firebaseUser, sendWs]
+    [guestSessionId, sendWs, pushWalletToast, sendSessionIdentify]
   );
 
   useEffect(() => {
     if (round.phase !== 'betting') return;
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
     const q = queuedBetsRef.current;
     if (q[0] || q[1]) {
+      setQueuedBets({ 0: null, 1: null });
       if (q[0]) handlePlaceBet(0, q[0].amount, q[0].autoCashout);
       if (q[1]) handlePlaceBet(1, q[1].amount, q[1].autoCashout);
-      setQueuedBets({ 0: null, 1: null });
     }
-  }, [round.phase, round.roundId, handlePlaceBet]);
+  }, [round.phase, round.roundId, wsQueueEpoch, handlePlaceBet]);
 
   const handleCancelBet = useCallback(
     (panelIndex: 0 | 1) => {
@@ -2214,6 +2301,35 @@ function AviatorDeckApp() {
           setSelectedFairRound(null);
           setFairOpen(true);
         }}
+        onShare={() => {
+          setShareMode('app');
+          setShareOpen(true);
+          void refreshReferralStats(activeAccountKey);
+        }}
+        isAdmin={isVerifiedAdmin}
+        onOpenAdmin={() => setAdminOpen(true)}
+      />
+
+      <AdminPanelModal
+        open={adminOpen}
+        isSignedIn={Boolean(firebaseUser)}
+        userEmail={firebaseUser?.email ?? null}
+        onClose={() => setAdminOpen(false)}
+        onSignIn={async () => {
+          await signInWithGoogle();
+        }}
+        onNotify={pushWalletToast}
+      />
+
+      <DirectShareModal
+        open={shareOpen}
+        initialMode={shareMode}
+        accountKey={activeAccountKey}
+        referralConfig={referralStats.referralConfig}
+        referralClickCount={referralStats.clickCount}
+        referredCount={referralStats.referredCount}
+        onClose={() => setShareOpen(false)}
+        onNotify={pushWalletToast}
       />
 
       <AccountInfoModal
